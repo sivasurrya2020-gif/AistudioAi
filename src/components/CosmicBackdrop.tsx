@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 
 interface Star {
   x: number;
@@ -20,7 +20,7 @@ interface ShootingStar {
   length: number;
 }
 
-export function CosmicBackdrop({ showMandala = true }: { showMandala?: boolean }) {
+export const CosmicBackdrop = memo(function CosmicBackdrop({ showMandala = true }: { showMandala?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -46,7 +46,10 @@ export function CosmicBackdrop({ showMandala = true }: { showMandala?: boolean }
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      const count = Math.min(180, Math.floor((width * height) / 9000));
+      const isMobile = width < 768;
+      const densityDivisor = isMobile ? 16000 : 9500;
+      const maxStars = isMobile ? 65 : 160;
+      const count = Math.min(maxStars, Math.floor((width * height) / densityDivisor));
       const tints = ['#FFFFFF', '#F9E8B0', '#DDD6FE', '#E2E8F0'];
       stars = Array.from({ length: count }, () => ({
         x: Math.random() * width,
@@ -79,7 +82,13 @@ export function CosmicBackdrop({ showMandala = true }: { showMandala?: boolean }
     window.addEventListener('resize', resize);
 
     let tick = 0;
+    let isHidden = document.hidden;
+
     const render = () => {
+      if (isHidden) {
+        rafId = 0;
+        return;
+      }
       tick += 1;
       ctx.clearRect(0, 0, width, height);
 
@@ -95,8 +104,9 @@ export function CosmicBackdrop({ showMandala = true }: { showMandala?: boolean }
         ctx.fill();
       }
 
-      // Rare shooting stars
-      if (!prefersReduced && tick % 210 === 0 && meteors.length < 2) {
+      // Rare shooting stars (throttled further on mobile)
+      const meteorInterval = width < 768 ? 360 : 210;
+      if (!prefersReduced && tick % meteorInterval === 0 && meteors.length < 2) {
         spawnMeteor();
       }
 
@@ -127,15 +137,29 @@ export function CosmicBackdrop({ showMandala = true }: { showMandala?: boolean }
         }
       }
 
-      if (!prefersReduced) {
+      if (!prefersReduced && !isHidden) {
+        rafId = requestAnimationFrame(render);
+      } else {
+        rafId = 0;
+      }
+    };
+
+    const handleVisibility = () => {
+      isHidden = document.hidden;
+      if (isHidden && rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      } else if (!isHidden && !prefersReduced && !rafId) {
         rafId = requestAnimationFrame(render);
       }
     };
 
+    document.addEventListener('visibilitychange', handleVisibility);
     render();
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
@@ -203,4 +227,4 @@ export function CosmicBackdrop({ showMandala = true }: { showMandala?: boolean }
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
     </div>
   );
-}
+});

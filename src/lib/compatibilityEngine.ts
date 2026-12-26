@@ -16,6 +16,7 @@ const NINE_TARAS: {
   taraTamil: string;
   meaningEn: string;
   quality: TharaPalanDirection['quality'];
+  pts: number;
   score: number;
   plainNote: string;
 }[] = [
@@ -25,7 +26,8 @@ const NINE_TARAS: {
     taraTamil: 'ஜன்ம தாரை',
     meaningEn: 'Same Star',
     quality: 'Not Compatible',
-    score: 0.4,
+    pts: 3.6,
+    score: 3.6 / 7.5,
     plainNote: 'Mirrors emotional stress on both sides at the same time instead of balancing each other.',
   },
   {
@@ -34,7 +36,8 @@ const NINE_TARAS: {
     taraTamil: 'சம்பத் தாரை',
     meaningEn: 'Wealth',
     quality: 'Favorable',
-    score: 1.0,
+    pts: 7.2,
+    score: 7.2 / 7.5,
     plainNote: 'Brings steady prosperity, comfort, and shared financial growth after marriage.',
   },
   {
@@ -43,7 +46,8 @@ const NINE_TARAS: {
     taraTamil: 'விபத் தாரை',
     meaningEn: 'Obstacles',
     quality: 'Not Compatible',
-    score: 0.25,
+    pts: 1.3,
+    score: 1.3 / 7.5,
     plainNote: 'Creates repeated setbacks and unnecessary tension in daily married life.',
   },
   {
@@ -52,7 +56,8 @@ const NINE_TARAS: {
     taraTamil: 'ஷேம தாரை',
     meaningEn: 'Well-being',
     quality: 'Favorable',
-    score: 0.95,
+    pts: 6.3,
+    score: 6.3 / 7.5,
     plainNote: 'Supports peace of mind, health, safety, and gentle emotional care at home.',
   },
   {
@@ -61,7 +66,8 @@ const NINE_TARAS: {
     taraTamil: 'பிரத்யக் தாரை',
     meaningEn: 'Friction',
     quality: 'Not Compatible',
-    score: 0.25,
+    pts: 2.2,
+    score: 2.2 / 7.5,
     plainNote: 'Causes ongoing clashes in thinking, frequent arguments, and blocked decisions.',
   },
   {
@@ -70,7 +76,8 @@ const NINE_TARAS: {
     taraTamil: 'சாதக தாரை',
     meaningEn: 'Achievement',
     quality: 'Favorable',
-    score: 0.95,
+    pts: 6.7,
+    score: 6.7 / 7.5,
     plainNote: 'Helps both partners reach life goals, build stability, and turn plans into reality.',
   },
   {
@@ -79,7 +86,8 @@ const NINE_TARAS: {
     taraTamil: 'நைதன தாரை',
     meaningEn: 'Severe Conflict',
     quality: 'Not Compatible',
-    score: 0.1,
+    pts: 0.5,
+    score: 0.5 / 7.5,
     plainNote: 'Produces severe emotional distance, lasting unhappiness, and high risk of breakdown.',
   },
   {
@@ -88,7 +96,8 @@ const NINE_TARAS: {
     taraTamil: 'மித்ர தாரை',
     meaningEn: 'Friendly',
     quality: 'Favorable',
-    score: 0.9,
+    pts: 5.8,
+    score: 5.8 / 7.5,
     plainNote: 'Natural friendship, warmth, and easy everyday teamwork between both partners.',
   },
   {
@@ -97,6 +106,7 @@ const NINE_TARAS: {
     taraTamil: 'பரம மித்ர தாரை',
     meaningEn: 'Best Friend',
     quality: 'Favorable',
+    pts: 7.5,
     score: 1.0,
     plainNote: 'Deep lifelong companionship, effortless trust, and joyful mutual encouragement.',
   },
@@ -353,26 +363,219 @@ function computeMaleficIntensity(chart: JathagamChart, effectiveSevvaai: boolean
   return Math.round(Math.min(100, Math.max(8, score)));
 }
 
+function round1(val: number): number {
+  return Number(val.toFixed(1));
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+const PLANET_EXALT_RASI: Partial<Record<PlanetId, number>> = {
+  Sun: 0,
+  Moon: 1,
+  Mars: 9,
+  Mercury: 5,
+  Jupiter: 3,
+  Venus: 11,
+  Saturn: 6,
+};
+
+const PLANET_DEBIL_RASI: Partial<Record<PlanetId, number>> = {
+  Sun: 6,
+  Moon: 7,
+  Mars: 3,
+  Mercury: 11,
+  Jupiter: 9,
+  Venus: 5,
+  Saturn: 0,
+};
+
+const PLANET_OWN_RASIS: Partial<Record<PlanetId, number[]>> = {
+  Sun: [4],
+  Moon: [3],
+  Mars: [0, 7],
+  Mercury: [2, 5],
+  Jupiter: [8, 11],
+  Venus: [1, 6],
+  Saturn: [9, 10],
+};
+
+function scorePlanetInRasi(planetId: PlanetId, rasiIndex: number): number {
+  if (PLANET_EXALT_RASI[planetId] === rasiIndex) return 95;
+  if ((PLANET_OWN_RASIS[planetId] || []).includes(rasiIndex)) return 86;
+  if (PLANET_DEBIL_RASI[planetId] === rasiIndex) return 28;
+  const rasiLord = RASIS[rasiIndex]?.lord;
+  if (!rasiLord) return 58;
+  if ((PLANET_FRIEND[planetId] || []).includes(rasiLord)) return 73;
+  if ((PLANET_FRIEND[rasiLord] || []).includes(planetId)) return 64;
+  return 46;
+}
+
+function dignityScore(d: string): number {
+  if (d === 'Exalted') return 95;
+  if (d === 'Own') return 86;
+  if (d === 'Friendly') return 74;
+  if (d === 'Neutral') return 60;
+  if (d === 'Enemy') return 42;
+  return 26; // Debilitated
+}
+
+/**
+ * Evaluates a house in the D9 (Navamsa) chart strictly from vargas.D9
+ * so two couples with different birth minutes/times diverge cleanly.
+ */
+function scoreD9House(chart: JathagamChart, houseNum: number): number {
+  const d9 = chart.vargas?.D9;
+  if (!d9) return 58;
+  const targetRasi = (d9.lagnaRasiIndex + (houseNum - 1)) % 12;
+  const lord = RASIS[targetRasi].lord;
+  const lordRasi = d9.planetRasis[lord];
+  const lordScore = typeof lordRasi === 'number' ? scorePlanetInRasi(lord, lordRasi) : 58;
+
+  const benefics: PlanetId[] = ['Jupiter', 'Venus', 'Moon', 'Mercury'];
+  const malefics: PlanetId[] = ['Saturn', 'Mars', 'Rahu', 'Ketu', 'Sun'];
+  let occAdj = 0;
+  for (const pid of Object.keys(d9.planetRasis) as PlanetId[]) {
+    if (d9.planetRasis[pid] !== targetRasi) continue;
+    if (benefics.includes(pid)) occAdj += pid === 'Jupiter' || pid === 'Venus' ? 8 : 5;
+    else if (malefics.includes(pid)) occAdj -= pid === 'Saturn' || pid === 'Rahu' ? 7 : 5;
+  }
+
+  // Jupiter aspect in D9 (5th, 7th, 9th from Jupiter's D9 sign)
+  const jupRasi = d9.planetRasis.Jupiter;
+  const jupDiff = ((targetRasi - jupRasi + 12) % 12) + 1;
+  const jupAspectBonus = jupDiff === 5 || jupDiff === 7 || jupDiff === 9 ? 9 : 0;
+
+  return clamp(lordScore + occAdj + jupAspectBonus, 18, 99);
+}
+
+/**
+ * Continuous D1 marital house score incorporating exact lord dignity,
+ * lord placement quality, exact degree-based planet health, benefic/malefic occupants,
+ * and benefic vs malefic aspects.
+ */
 function scoreMaritalHouse(chart: JathagamChart, houseNum: number): number {
   const h = chart.houses.find((x) => x.houseNumber === houseNum)!;
   const benefics: PlanetId[] = ['Jupiter', 'Venus', 'Moon', 'Mercury'];
   const malefics: PlanetId[] = ['Saturn', 'Mars', 'Rahu', 'Ketu'];
   const benOcc = h.occupants.filter((p) => benefics.includes(p)).length;
   const malOcc = h.occupants.filter((p) => malefics.includes(p)).length;
+  const benAsp = h.aspectedBy.filter((p) => benefics.includes(p)).length;
+  const malAsp = h.aspectedBy.filter((p) => malefics.includes(p)).length;
   const jupAspect = h.aspectedBy.includes('Jupiter');
-  const dignityPts =
-    h.lordDignity === 'Exalted'
-      ? 92
-      : h.lordDignity === 'Own'
-        ? 86
-        : h.lordDignity === 'Friendly'
-          ? 76
-          : h.lordDignity === 'Neutral'
-            ? 66
-            : h.lordDignity === 'Enemy'
-              ? 52
-              : 40;
-  return Math.max(28, Math.min(98, dignityPts + (jupAspect ? 10 : 0) + benOcc * 6 - malOcc * 5));
+
+  const base = dignityScore(h.lordDignity);
+  // Subtle placement adjustment: lord in 1/4/7/10/5/9/11 helps, 6/8/12 softens (except 8th lord in 8th)
+  const isDusthana = h.lordHouse === 6 || h.lordHouse === 8 || h.lordHouse === 12;
+  const isKendraTrikona = [1, 4, 5, 7, 9, 10, 11].includes(h.lordHouse);
+  const placementAdj =
+    houseNum === 8 && h.lordHouse === 8
+      ? 10 // Sarala/Viparita resilience
+      : isKendraTrikona
+        ? 6
+        : isDusthana
+          ? -9
+          : 0;
+
+  // Degree-aware lord maturity modifier (avoids flat identical dignity values; peak 10-20°, gentler at extremes 0-2 / 28-30)
+  const lordPlanet = chart.planets.find((p) => p.id === h.lord);
+  const deg = lordPlanet ? lordPlanet.degreeInRasi : 15;
+  const maturityAdj = (1 - Math.abs(deg - 15) / 15) * 6 - 2;
+
+  // Combust/retrograde subtle weight
+  const stateAdj = (lordPlanet?.isCombust ? -6 : 0) + (lordPlanet?.isRetrograde ? -1.5 : 0);
+
+  return clamp(
+    base +
+      placementAdj +
+      maturityAdj +
+      stateAdj +
+      (jupAspect ? 9 : 0) +
+      benOcc * 6.5 -
+      malOcc * 5.8 +
+      benAsp * 3.5 -
+      malAsp * 3.2,
+    18,
+    99
+  );
+}
+
+/**
+ * Continuous 10-year Dasa synchronization & Dasa Sandhi scorer (0–8 pts).
+ * Compares both partners' overlapping Mahadasha & Bhukti lords, benefic vs challenging weight,
+ * and proximity of major Dasa transitions (Dasa Sandhi).
+ */
+function scoreDasaSynchronization(
+  bride: JathagamChart,
+  groom: JathagamChart,
+  sandhiInfo: { riskLevel: 'Low' | 'Moderate' | 'High' }
+): number {
+  const lordWeight: Record<PlanetId, number> = {
+    Jupiter: 1.0,
+    Venus: 0.96,
+    Mercury: 0.82,
+    Moon: 0.78,
+    Sun: 0.62,
+    Mars: 0.48,
+    Rahu: 0.42,
+    Saturn: 0.36,
+    Ketu: 0.34,
+  };
+
+  const nowYear = new Date().getFullYear();
+  const sampleYears = Array.from({ length: 10 }, (_, i) => nowYear + i);
+
+  const getActiveQuality = (chart: JathagamChart, year: number): number => {
+    const m = chart.dashas.find(
+      (d) => Number(d.startDate.slice(0, 4)) <= year && Number(d.endDate.slice(0, 4)) >= year
+    );
+    if (!m) return 0.6;
+    const mW = lordWeight[m.lord] ?? 0.6;
+    const b = (m.subPeriods || []).find(
+      (s) => Number(s.startDate.slice(0, 4)) <= year && Number(s.endDate.slice(0, 4)) >= year
+    );
+    const bW = b ? (lordWeight[b.lord] ?? 0.6) : mW;
+    return mW * 0.6 + bW * 0.4;
+  };
+
+  let sumQuality = 0;
+  let opposingDipCount = 0;
+  for (const yr of sampleYears) {
+    const bQ = getActiveQuality(bride, yr);
+    const gQ = getActiveQuality(groom, yr);
+    // Reward mutual strength AND slight complementarity (one holds strong while other dips)
+    const pairAvg = (bQ + gQ) / 2;
+    const bothRoughPenalty = bQ < 0.48 && gQ < 0.48 ? 0.14 : 0;
+    if (Math.abs(bQ - gQ) > 0.38) opposingDipCount += 1;
+    sumQuality += Math.max(0.15, pairAvg - bothRoughPenalty);
+  }
+
+  const avg10Yr = sumQuality / sampleYears.length; // ~0.25 to ~0.95
+  const sandhiPenalty =
+    sandhiInfo.riskLevel === 'High' ? 2.1 : sandhiInfo.riskLevel === 'Moderate' ? 0.95 : 0;
+  const opposingPenalty = (opposingDipCount / sampleYears.length) * 1.1;
+
+  return round1(clamp(avg10Yr * 8.4 - sandhiPenalty - opposingPenalty, 0.8, 8.0));
+}
+
+const compatCache = new Map<string, CompatibilityResult>();
+const COMPAT_CACHE_MAX = 40;
+
+function makeCompatCacheKey(b: JathagamChart, g: JathagamChart, language: Language): string {
+  const bMoon = b.planets.find((p) => p.id === 'Moon')?.siderealLongitude ?? 0;
+  const gMoon = g.planets.find((p) => p.id === 'Moon')?.siderealLongitude ?? 0;
+  return [
+    b.lagna.siderealLongitude.toFixed(4),
+    bMoon.toFixed(4),
+    b.currentDasa.maha.lord,
+    b.currentDasa.bhukti.startDate,
+    g.lagna.siderealLongitude.toFixed(4),
+    gMoon.toFixed(4),
+    g.currentDasa.maha.lord,
+    g.currentDasa.bhukti.startDate,
+    language,
+  ].join('|');
 }
 
 export function calculateCompatibility(
@@ -380,6 +583,14 @@ export function calculateCompatibility(
   groomChart: JathagamChart,
   language: Language = 'en'
 ): CompatibilityResult {
+  const cacheKey = makeCompatCacheKey(brideChart, groomChart, language);
+  const cached = compatCache.get(cacheKey);
+  if (cached) {
+    compatCache.delete(cacheKey);
+    compatCache.set(cacheKey, cached);
+    return cached;
+  }
+
   const bNak = brideChart.moonRasi.nakshatraIndex;
   const gNak = groomChart.moonRasi.nakshatraIndex;
   const bRasi = brideChart.moonRasi.index;
@@ -575,7 +786,7 @@ export function calculateCompatibility(
   const tenPoruthamScore = Number(poruthams.reduce((acc, p) => acc + p.score, 0).toFixed(1));
 
   // ====================================================================
-  // A. JATHAGA KATTA PORUTHAM (60% WEIGHT — MOST CRITICAL)
+  // A. JATHAGA KATTA PORUTHAM — 60 POINTS MAX (GRANULAR CONTINUOUS MATH)
   // ====================================================================
   const bMang = brideChart.manglikStatus;
   const gMang = groomChart.manglikStatus;
@@ -586,18 +797,9 @@ export function calculateCompatibility(
   const maxIntensity = Math.max(bIntensity, gIntensity, 1);
   const doshaBalancePctDiff = Math.round((Math.abs(bIntensity - gIntensity) / maxIntensity) * 100);
 
-  // Dosha Samyam: diff <= 25% => BALANCED / CANCELLED (POSITIVE)
   const doshaBalanced = doshaBalancePctDiff <= 25;
   const sevvaaiBalanced =
     bSevCheck.effectiveActive === gSevCheck.effectiveActive || doshaBalanced;
-
-  const doshaScore = doshaBalanced
-    ? 92
-    : doshaBalancePctDiff <= 35
-      ? 68
-      : doshaBalancePctDiff <= 48
-        ? 44
-        : 22;
 
   const sevvaaiNote = sevvaaiBalanced
     ? bSevCheck.effectiveActive && gSevCheck.effectiveActive
@@ -634,76 +836,135 @@ export function calculateCompatibility(
     aligned: row.b.good || row.g.good,
   }));
 
-  // Continuous lifetime marriage strength (D1 Rasi 2/7/8/12 + D9 Venus/Jupiter)
-  const bHouseAvg =
-    (scoreMaritalHouse(brideChart, 2) +
-      scoreMaritalHouse(brideChart, 7) +
-      scoreMaritalHouse(brideChart, 8) +
-      scoreMaritalHouse(brideChart, 12)) /
-    4;
-  const gHouseAvg =
-    (scoreMaritalHouse(groomChart, 2) +
-      scoreMaritalHouse(groomChart, 7) +
-      scoreMaritalHouse(groomChart, 8) +
-      scoreMaritalHouse(groomChart, 12)) /
-    4;
-  const b8Strong = scoreMaritalHouse(brideChart, 8) >= 58;
-  const g8Strong = scoreMaritalHouse(groomChart, 8) >= 58;
-  const b7Strong = scoreMaritalHouse(brideChart, 7) >= 58;
-  const g7Strong = scoreMaritalHouse(groomChart, 7) >= 58;
-
+  // 1) 7th House & 7th Lord Harmony (D1 + D9 + Venus/Jupiter) — 0 to 15 pts
+  const b7D1 = scoreMaritalHouse(brideChart, 7);
+  const g7D1 = scoreMaritalHouse(groomChart, 7);
+  const b7D9 = scoreD9House(brideChart, 7);
+  const g7D9 = scoreD9House(groomChart, 7);
   const brideD9Score = scoreD9VenusJupiter(brideChart);
   const groomD9Score = scoreD9VenusJupiter(groomChart);
   const d9Pct = Math.round(((brideD9Score + groomD9Score) / 20) * 100);
-  const lifetimeHousePct = Math.round((bHouseAvg + gHouseAvg) / 2);
+  const h7AvgPct = (b7D1 + g7D1) * 0.25 + (b7D9 + g7D9) * 0.17 + d9Pct * 0.16;
+  const h7HarmonyPts = round1(clamp(((h7AvgPct - 20) / 68) * 15, 1.0, 15));
 
-  // Flag Dasa Sandhi severely ONLY if transition is close AND 8th houses are weak
+  // 2) 8th House Longevity & Crisis Resilience (D1 + D9) — 0 to 12 pts
+  const b8D1 = scoreMaritalHouse(brideChart, 8);
+  const g8D1 = scoreMaritalHouse(groomChart, 8);
+  const b8D9 = scoreD9House(brideChart, 8);
+  const g8D9 = scoreD9House(groomChart, 8);
+  const h8AvgPct = (b8D1 + g8D1) * 0.30 + (b8D9 + g8D9) * 0.20;
+  const h8LongevityPts = round1(clamp(((h8AvgPct - 20) / 68) * 12, 0.8, 12));
+
+  // 3) 2nd & 12th House (Family Wealth + Physical/Emotional Intimacy, D1 + D9) — 0 to 12 pts
+  const b2D1 = scoreMaritalHouse(brideChart, 2);
+  const g2D1 = scoreMaritalHouse(groomChart, 2);
+  const b12D1 = scoreMaritalHouse(brideChart, 12);
+  const g12D1 = scoreMaritalHouse(groomChart, 12);
+  const b2D9 = scoreD9House(brideChart, 2);
+  const g2D9 = scoreD9House(groomChart, 2);
+  const b12D9 = scoreD9House(brideChart, 12);
+  const g12D9 = scoreD9House(groomChart, 12);
+  const h2h12AvgPct =
+    ((b2D1 + g2D1 + b12D1 + g12D1) / 4) * 0.62 + ((b2D9 + g2D9 + b12D9 + g12D9) / 4) * 0.38;
+  const h2h12Pts = round1(clamp(((h2h12AvgPct - 20) / 68) * 12, 0.8, 12));
+
+  // 4) Exact Dosha Samyam Balance (continuous delta, zero buckets) — 0 to 13 pts
+  const cancelBonus =
+    (bSevCheck.cancelled && gSevCheck.cancelled ? 1.1 : 0) +
+    (bSarpa === gSarpa ? 0.6 : 0) -
+    Math.min(2.5, papaDiff * 0.24);
+  const rawDoshaPts = 13 * Math.max(0, 1 - doshaBalancePctDiff / 70) + cancelBonus;
+  const doshaSamyamPts = round1(clamp(rawDoshaPts, 0.5, 13));
+
+  // 5) Dasa Synchronization & Dasa Sandhi (10-yr overlapping timelines) — 0 to 8 pts
+  const dasaSyncPts = scoreDasaSynchronization(brideChart, groomChart, dasaSandhi);
+
+  const kattaTotal = round1(
+    clamp(h7HarmonyPts + h8LongevityPts + h2h12Pts + doshaSamyamPts + dasaSyncPts, 5, 60)
+  );
+  const kattaScore = Math.round((kattaTotal / 60) * 100);
+
+  const bHouseAvg = (b2D1 + b7D1 + b8D1 + b12D1) / 4;
+  const gHouseAvg = (g2D1 + g7D1 + g8D1 + g12D1) / 4;
+  const b8Strong = b8D1 >= 56;
+  const g8Strong = g8D1 >= 56;
+  const b7Strong = b7D1 >= 56;
+  const g7Strong = g7D1 >= 56;
   const severeDasaSandhi = dasaSandhi.riskLevel === 'High' && !b8Strong && !g8Strong;
-  const sandhiScore = severeDasaSandhi
-    ? 28
-    : dasaSandhi.riskLevel === 'High'
-      ? 52
-      : dasaSandhi.riskLevel === 'Moderate'
-        ? 68
-        : 86;
-
-  const kattaScore = Math.round(
-    doshaScore * 0.42 +
-      lifetimeHousePct * 0.28 +
-      d9Pct * 0.18 +
-      sandhiScore * 0.12
-  );
 
   // ====================================================================
-  // B. 10 PORUTHAM (25% WEIGHT — WITH AUTHENTIC VEDIC EXCEPTIONS)
+  // B. 10 PORUTHAM — 25 POINTS MAX (WEIGHTED SUM WITH TAMIL EXCEPTIONS)
   // ====================================================================
-  let exceptionBonus = 0;
-  // Classical exception: strong/friendly or same Rasiyathipathi overrides minor Rasi/Gana mismatches
-  if (rasiyathipathiItem.passed) {
-    if (!rasiItem.passed) exceptionBonus += 0.7;
-    if (!ganaItem.passed) exceptionBonus += 0.6;
-  }
-  if (bLord === gLord && !dinaPass) exceptionBonus += 0.5;
-  const adjustedPoruthamScore = Math.min(10, tenPoruthamScore + exceptionBonus);
-  // Base curve ensures 6+/10 with exceptions scores strongly (70-98%)
-  const poruthamScorePct = Math.round(
-    Math.min(100, Math.max(25, (adjustedPoruthamScore / 10) * 100 + (tenPoruthamCount >= 6 ? 6 : 0)))
-  );
+  const poruthamMaxWeights = {
+    dina: 2.5,
+    gana: 2.5,
+    mahendra: 2.0,
+    streeDeergha: 2.0,
+    yoni: 3.0,
+    rasi: 3.0,
+    rasiyathipathi: 3.0,
+    vasya: 2.0,
+    rajju: 3.5,
+    vedhai: 1.5,
+  };
 
-  // Reject on Rajju ONLY when severe same-Rajju (Head/Neck/Stomach) COMBINED with weak Katta / 7th-8th houses
+  // Authentic Tamil Vedic exceptions give nuanced partial/full credit
+  const dinaEarned = round1(
+    dinaItem.score * poruthamMaxWeights.dina + (bLord === gLord && !dinaPass ? 1.0 : 0)
+  );
+  const ganaEarned = round1(
+    Math.min(
+      poruthamMaxWeights.gana,
+      ganaItem.score * poruthamMaxWeights.gana + (rasiyathipathiItem.passed && !ganaPass ? 0.9 : 0)
+    )
+  );
+  const mahendraEarned = round1(mahendraItem.score * poruthamMaxWeights.mahendra);
+  const streeEarned = round1(streeItem.score * poruthamMaxWeights.streeDeergha);
+  const yoniEarned = round1(yoniItem.score * poruthamMaxWeights.yoni);
+  const rasiEarned = round1(
+    Math.min(
+      poruthamMaxWeights.rasi,
+      rasiItem.score * poruthamMaxWeights.rasi + (rasiyathipathiItem.passed && !rasiItem.passed ? 1.35 : 0)
+    )
+  );
+  const rasiLordEarned = round1(rasiyathipathiItem.score * poruthamMaxWeights.rasiyathipathi);
+  const vasyaEarned = round1(vasyaItem.score * poruthamMaxWeights.vasya);
+  const rajjuEarned = round1(rajjuItem.score * poruthamMaxWeights.rajju);
+  const vedhaiEarned = round1(vedhaiItem.score * poruthamMaxWeights.vedhai);
+
+  const poruthamWeights: CompatibilityResult['granularBreakdown']['poruthamWeights'] = [
+    { key: 'dina', name: 'Dina', earned: dinaEarned, max: poruthamMaxWeights.dina, passed: dinaItem.passed, note: dinaItem.detail },
+    { key: 'gana', name: 'Gana', earned: ganaEarned, max: poruthamMaxWeights.gana, passed: ganaItem.passed, note: ganaItem.detail },
+    { key: 'mahendra', name: 'Mahendra', earned: mahendraEarned, max: poruthamMaxWeights.mahendra, passed: mahendraItem.passed, note: mahendraItem.detail },
+    { key: 'streeDeergha', name: 'Stree Deergha', earned: streeEarned, max: poruthamMaxWeights.streeDeergha, passed: streeItem.passed, note: streeItem.detail },
+    { key: 'yoni', name: 'Yoni', earned: yoniEarned, max: poruthamMaxWeights.yoni, passed: yoniItem.passed, note: yoniItem.detail },
+    { key: 'rasi', name: 'Rasi', earned: rasiEarned, max: poruthamMaxWeights.rasi, passed: rasiItem.passed, note: rasiItem.detail },
+    { key: 'rasiyathipathi', name: 'Rasiyathipathi', earned: rasiLordEarned, max: poruthamMaxWeights.rasiyathipathi, passed: rasiyathipathiItem.passed, note: rasiyathipathiItem.detail },
+    { key: 'vasya', name: 'Vasya', earned: vasyaEarned, max: poruthamMaxWeights.vasya, passed: vasyaItem.passed, note: vasyaItem.detail },
+    { key: 'rajju', name: 'Rajju', earned: rajjuEarned, max: poruthamMaxWeights.rajju, passed: rajjuItem.passed, note: rajjuItem.detail },
+    { key: 'vedhai', name: 'Vedhai', earned: vedhaiEarned, max: poruthamMaxWeights.vedhai, passed: vedhaiItem.passed, note: vedhaiItem.detail },
+  ];
+
+  const poruthamTotal = round1(
+    clamp(poruthamWeights.reduce((acc, w) => acc + w.earned, 0), 0, 25)
+  );
+  const poruthamScorePct = Math.round((poruthamTotal / 25) * 100);
+
+  // Reject on Rajju ONLY when severe same-Rajju (Head/Neck/Stomach) COMBINED with weak Katta (< 32/60)
   const isSevereRajjuType =
     bStar.rajju === 'Stomach' || bStar.rajju === 'Head' || bStar.rajju === 'Neck';
   const severeRajjuWithWeakKatta =
-    !rajjuPass && isSevereRajjuType && kattaScore < 54 && (!b7Strong || !g7Strong || (!b8Strong && !g8Strong));
+    !rajjuPass && isSevereRajjuType && kattaTotal < 32 && (!b7Strong || !g7Strong || (!b8Strong && !g8Strong));
 
   // ====================================================================
-  // C. BIDIRECTIONAL THARA PALAN (15% WEIGHT — BALANCED CHECK)
+  // C. BIDIRECTIONAL THARA PALAN — 15 POINTS MAX (EXACT 9-FOLD RANK)
   // ====================================================================
   const bToG = computeTaraDirection('Bride to Groom', bNak, gNak);
   const gToB = computeTaraDirection('Groom to Bride', gNak, bNak);
-  const bToGScore = NINE_TARAS[bToG.taraNumber - 1].score;
-  const gToBScore = NINE_TARAS[gToB.taraNumber - 1].score;
-  const rawTharaPct = Math.round(((bToGScore + gToBScore) / 2) * 100);
+  const tharaBrideToGroomPts = round1(NINE_TARAS[bToG.taraNumber - 1].pts);
+  const tharaGroomToBridePts = round1(NINE_TARAS[gToB.taraNumber - 1].pts);
+  const tharaTotal = round1(clamp(tharaBrideToGroomPts + tharaGroomToBridePts, 1.0, 15.0));
+  const tharaScorePct = Math.round((tharaTotal / 15) * 100);
 
   const bFavTara = bToG.quality === 'Favorable';
   const gFavTara = gToB.quality === 'Favorable';
@@ -711,47 +972,57 @@ export function calculateCompatibility(
   const gSevereTara = gToB.taraName === 'Naidhana' || gToB.taraName === 'Vipat';
   const bothSevereTara = bSevereTara && gSevereTara;
 
-  // If at least one direction is favorable and Katta is strong, Thara Palan is supportive
-  const tharaScorePct =
-    bFavTara && gFavTara
-      ? Math.max(84, rawTharaPct)
-      : (bFavTara || gFavTara) && kattaScore >= 58
-        ? Math.max(64, rawTharaPct + 8)
-        : bothSevereTara
-          ? Math.min(28, rawTharaPct)
-          : Math.max(36, rawTharaPct);
-
-  const tharaCompatible = !bothSevereTara || kattaScore >= 65;
+  const tharaCompatible = !bothSevereTara || kattaTotal >= 39;
   const tharaOverallStatus: TharaPalanResult['overallStatus'] = tharaCompatible
     ? 'Strong'
     : 'Not Compatible';
 
   // ====================================================================
-  // HOLISTIC WEIGHTED FINAL SCORE (60% KATTA + 25% PORUTHAM + 15% THARA)
+  // EXACT HOLISTIC FINAL SCORE = KATTA (60) + PORUTHAM (25) + THARA (15)
   // ====================================================================
-  const overallScore = Math.round(
-    Math.min(
-      96,
-      Math.max(22, kattaScore * 0.60 + poruthamScorePct * 0.25 + tharaScorePct * 0.15)
-    )
-  );
+  const finalRawSum = round1(kattaTotal + poruthamTotal + tharaTotal);
+  const overallScore = Math.round(clamp(finalRawSum, 12, 97));
 
-  // Severe uncancelled longevity / dosha breakdown gate ONLY (no naive boolean auto-rejects!)
   const severeUncancelledDosha =
-    !sevvaaiBalanced && doshaBalancePctDiff > 48 && kattaScore < 55;
-  const severeBothTaraAndWeakKatta = bothSevereTara && kattaScore < 55;
-  const severeBreakdown =
-    severeUncancelledDosha ||
-    severeRajjuWithWeakKatta ||
-    severeDasaSandhi ||
-    severeBothTaraAndWeakKatta;
+    !doshaBalanced && doshaBalancePctDiff > 52 && kattaTotal < 36;
+  const severeBothTaraAndWeakKatta = bothSevereTara && kattaTotal < 34;
 
-  const isYes = overallScore >= 60 && !severeBreakdown;
+  let severeDealbreakerReason: string | null = null;
+  if (severeUncancelledDosha) {
+    severeDealbreakerReason = `High uncancelled Dosha Samyam gap (${doshaBalancePctDiff}%) with weak core chart stability (${kattaTotal}/60)`;
+  } else if (severeRajjuWithWeakKatta) {
+    severeDealbreakerReason = `Critical same-${bStar.rajju} Rajju paired with weak longevity/spouse support (${kattaTotal}/60)`;
+  } else if (severeDasaSandhi) {
+    severeDealbreakerReason = 'Overlapping major life transitions (Dasa Sandhi) combined with fragile 8th-house resilience';
+  } else if (severeBothTaraAndWeakKatta) {
+    severeDealbreakerReason = `Both directions fall in challenging Tara (${bToG.taraName} / ${gToB.taraName}) with weak core chart support`;
+  }
+
+  const isYes = overallScore >= 60 && !severeDealbreakerReason;
   const verdict: CompatibilityResult['verdict'] = isYes ? 'YES' : 'NO';
   const verdictLabel = isYes ? 'YES (Marriage Pannalam)' : 'NO (Marriage Panna Vendam)';
   const verdictTamil = isYes
     ? 'திருமணம் செய்யலாம் — நல்ல பொருத்தம்'
     : 'திருமணம் செய்ய வேண்டாம் — பொருத்தம் இல்லை';
+
+  const granularBreakdown: CompatibilityResult['granularBreakdown'] = {
+    kattaTotal,
+    h7HarmonyPts,
+    h8LongevityPts,
+    h2h12Pts,
+    doshaSamyamPts,
+    dasaSyncPts,
+    poruthamTotal,
+    poruthamWeights,
+    tharaTotal,
+    tharaBrideToGroomPts,
+    tharaGroomToBridePts,
+    brideMaleficIndex: bIntensity,
+    groomMaleficIndex: gIntensity,
+    doshaDeltaPct: doshaBalancePctDiff,
+    finalRawSum,
+    severeDealbreakerReason,
+  };
 
   // Localized plain-language Lifetime Stability, Evolution (2 / 5 / 10+ yrs), Positives & Negatives
   // STRICTLY ZERO Navagraha / planet / house / Dosha / Rajju / Vedhai / Thara jargon!
@@ -1085,7 +1356,7 @@ export function calculateCompatibility(
     language,
   });
 
-  return {
+  const finalResult: CompatibilityResult = {
     overallScore,
     verdict,
     verdictLabel,
@@ -1106,6 +1377,7 @@ export function calculateCompatibility(
       sevvaaiCancelledBride: bSevCheck.cancelled,
       sevvaaiCancelledGroom: gSevCheck.cancelled,
     },
+    granularBreakdown,
     tenPoruthamScore,
     tenPoruthamCount,
     poruthams,
@@ -1148,4 +1420,11 @@ export function calculateCompatibility(
     brideChart,
     groomChart,
   };
+
+  if (compatCache.size >= COMPAT_CACHE_MAX) {
+    const oldest = compatCache.keys().next().value;
+    if (oldest !== undefined) compatCache.delete(oldest);
+  }
+  compatCache.set(cacheKey, finalResult);
+  return finalResult;
 }

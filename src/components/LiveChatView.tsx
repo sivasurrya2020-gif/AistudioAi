@@ -1,15 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import ReactMarkdown from 'react-markdown';
-import { Send, Trash2 } from 'lucide-react';
+import { RotateCcw, Send, Trash2 } from 'lucide-react';
 import { BirthProfile, ChatMessage, JathagamChart } from '../types/astro';
 import { buildChartSummaryForAI } from '../lib/vedicEngine';
 import { GURU_MEDALLION_IMG } from '../lib/constants';
+import {
+  acquireScopedAbort,
+  cancelScopedRequest,
+  streamAstroChat,
+} from '../services/geminiService';
 
 interface LiveChatViewProps {
   profile: BirthProfile;
   chart: JathagamChart;
 }
+
+const CHAT_ABORT_SCOPE = 'live-chat';
 
 const QUICK_PROMPTS = {
   en: [
@@ -32,19 +39,36 @@ const QUICK_PROMPTS = {
   ],
 };
 
+/**
+ * Purges any previously corrupted/empty assistant placeholder bubbles
+ * so stale `content: ""` entries in localStorage can never break chat turns.
+ */
+function loadCleanMessages(storageKey: string): ChatMessage[] {
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (!saved) return [];
+    const parsed = JSON.parse(saved);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (m): m is ChatMessage =>
+        Boolean(m) &&
+        typeof m.id === 'string' &&
+        (m.role === 'user' || m.role === 'assistant') &&
+        typeof m.content === 'string' &&
+        m.content.trim().length > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
 export function LiveChatView({ profile, chart }: LiveChatViewProps) {
   const storageKey = `astromind_chat_${profile.id}`;
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    try {
-      const saved = localStorage.getItem(storageKey);
-      return saved ? (JSON.parse(saved) as ChatMessage[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [messages, setMessages] = useState<ChatMessage[]>(() => loadCleanMessages(storageKey));
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   // Pre-compute and cache lightweight chart summary ONCE per profile/chart/language load
@@ -64,105 +88,133 @@ export function LiveChatView({ profile, chart }: LiveChatViewProps) {
     [profile.name, profile.gender, profile.dob, profile.tob, profile.timeUnknown, profile.placeName]
   );
 
+  // Load clean messages when switching profiles & cancel any stale stream
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(storageKey);
-      setMessages(saved ? (JSON.parse(saved) as ChatMessage[]) : []);
-    } catch {
-      setMessages([]);
-    }
+    cancelScopedRequest(CHAT_ABORT_SCOPE);
+    setStreaming(false);
+    setError(null);
+    setLastFailedPrompt(null);
+    setMessages(loadCleanMessages(storageKey));
   }, [storageKey]);
 
+  // Persist ONLY non-empty finalized messages to localStorage (never save empty streaming placeholders)
   useEffect(() => {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(messages));
+      const cleanToSave = messages.filter(
+        (m) => typeof m.content === 'string' && m.content.trim().length > 0
+      );
+      localStorage.setItem(storageKey, JSON.stringify(cleanToSave));
     } catch {
       // ignore storage quota errors
     }
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, storageKey]);
 
-  const sendMessage = async (textOverride?: string) => {
-    const content = (textOverride ?? input).trim();
-    if (!content || streaming) return;
-
-    const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      content,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  // Abort any in-flight stream cleanly on unmount
+  useEffect(() => {
+    return () => {
+      cancelScopedRequest(CHAT_ABORT_SCOPE);
     };
+  }, []);
 
-    const nextHistory = [...messages, userMsg];
-    const assistantId = `a-${Date.now() + 1}`;
-    const placeholderMsg: ChatMessage = {
-      id: assistantId,
-      role: 'assistant',
-      content: '',
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
+  const sendMessage = useCallback(
+    async (textOverride?: string, isRetry = false) => {
+      const content = (textOverride ?? input).trim();
+      if (!content || streaming) return;
 
-    setMessages([...nextHistory, placeholderMsg]);
-    setInput('');
-    setStreaming(true);
-    setError(null);
+      const controller = acquireScopedAbort(CHAT_ABORT_SCOPE);
+      const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-    try {
-      const res = await fetch('/api/astro/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          profile: cachedProfilePayload,
-          chartSummary: cachedChartSummary,
-          // Keep latest 10 turns for sub-500ms low-latency streaming
-          messages: nextHistory.slice(-10).map((m) => ({ role: m.role, content: m.content })),
-          language: profile.language,
-        }),
-      });
+      // 1. Snapshot FINALIZED prior history BEFORE appending any empty UI bubble
+      const cleanPrior = messages.filter(
+        (m) => typeof m.content === 'string' && m.content.trim().length > 0
+      );
 
-      if (!res.ok || !res.body) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Could not reach AstroMind server.');
-      }
+      // Avoid duplicating the user message on 1-click Retry
+      const alreadyEndsWithSameUser =
+        isRetry &&
+        cleanPrior.length > 0 &&
+        cleanPrior[cleanPrior.length - 1].role === 'user' &&
+        cleanPrior[cleanPrior.length - 1].content.trim() === content;
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
+      const userMsg: ChatMessage = {
+        id: `u-${Date.now()}`,
+        role: 'user',
+        content,
+        timestamp: nowLabel,
+      };
+
+      const finalizedHistoryForApi = alreadyEndsWithSameUser
+        ? cleanPrior
+        : [...cleanPrior, userMsg];
+
+      const assistantId = `a-${Date.now() + 1}`;
+      const placeholderMsg: ChatMessage = {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        timestamp: nowLabel,
+      };
+
+      // Update UI state with the visual placeholder ONLY (never sent to Gemini)
+      setMessages([...finalizedHistoryForApi, placeholderMsg]);
+      if (!isRetry) setInput('');
+      setStreaming(true);
+      setError(null);
+      setLastFailedPrompt(null);
+
       let accumulated = '';
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split('\n\n');
-        buffer = events.pop() || '';
-
-        for (const ev of events) {
-          const line = ev.trim();
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload) continue;
-          try {
-            const parsed = JSON.parse(payload) as { text?: string; error?: string; done?: boolean };
-            if (parsed.error) {
-              setError(parsed.error);
-            } else if (parsed.text) {
-              accumulated += parsed.text;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
-              );
-            }
-          } catch {
-            // ignore partial JSON frames
-          }
+      try {
+        await streamAstroChat({
+          profile: cachedProfilePayload,
+          chartSummary: cachedChartSummary,
+          history: finalizedHistoryForApi.map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+          language: profile.language,
+          signal: controller.signal,
+          onChunk: (delta) => {
+            if (!delta) return;
+            accumulated += delta;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
+            );
+          },
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          // Silently clean up empty placeholder on intentional cancellation
+          setMessages((prev) =>
+            prev.filter((m) => m.id !== assistantId || m.content.trim().length > 0)
+          );
+          return;
         }
+        const msg = err instanceof Error ? err.message : 'Unable to stream response right now.';
+        setError(msg);
+        setLastFailedPrompt(content);
+        // Remove incomplete empty AI bubble cleanly so corrupted turns never stay in state
+        setMessages((prev) =>
+          prev.filter((m) => m.id !== assistantId || m.content.trim().length > 0)
+        );
+      } finally {
+        setStreaming(false);
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Streaming failed.';
-      setError(msg);
-      setMessages((prev) => prev.filter((m) => m.id !== assistantId || m.content.length > 0));
-    } finally {
-      setStreaming(false);
+    },
+    [input, streaming, messages, cachedProfilePayload, cachedChartSummary, profile.language]
+  );
+
+  const handleClear = () => {
+    cancelScopedRequest(CHAT_ABORT_SCOPE);
+    setStreaming(false);
+    setError(null);
+    setLastFailedPrompt(null);
+    setMessages([]);
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {
+      // ignore
     }
   };
 
@@ -196,7 +248,7 @@ export function LiveChatView({ profile, chart }: LiveChatViewProps) {
         {messages.length > 0 && (
           <button
             type="button"
-            onClick={() => setMessages([])}
+            onClick={handleClear}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-rose-400/40 hover:text-rose-200"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -220,7 +272,7 @@ export function LiveChatView({ profile, chart }: LiveChatViewProps) {
                 <button
                   key={chip}
                   type="button"
-                  onClick={() => sendMessage(chip)}
+                  onClick={() => void sendMessage(chip)}
                   className="rounded-xl border border-[#E5C158]/25 bg-[#E5C158]/[0.06] px-3.5 py-2 text-xs text-[#F0D788] transition hover:border-[#E5C158]/55 hover:bg-[#E5C158]/15"
                 >
                   {chip}
@@ -274,9 +326,21 @@ export function LiveChatView({ profile, chart }: LiveChatViewProps) {
         <div ref={scrollEndRef} />
       </div>
 
+      {/* Friendly error + 1-click Retry */}
       {error && (
-        <div className="mx-5 mb-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200">
-          {error}
+        <div className="mx-5 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+          <span>{error}</span>
+          {lastFailedPrompt && (
+            <button
+              type="button"
+              onClick={() => void sendMessage(lastFailedPrompt, true)}
+              disabled={streaming}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-300/40 bg-rose-500/20 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-500/30 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Retry
+            </button>
+          )}
         </div>
       )}
 
@@ -288,7 +352,7 @@ export function LiveChatView({ profile, chart }: LiveChatViewProps) {
               key={chip}
               type="button"
               disabled={streaming}
-              onClick={() => sendMessage(chip)}
+              onClick={() => void sendMessage(chip)}
               className="shrink-0 rounded-lg border border-white/10 bg-white/[0.02] px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-[#E5C158]/40 hover:text-[#F0D788] disabled:opacity-50 whitespace-nowrap"
             >
               {chip}
@@ -301,7 +365,7 @@ export function LiveChatView({ profile, chart }: LiveChatViewProps) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          sendMessage();
+          void sendMessage();
         }}
         className="flex items-center gap-2.5 p-4"
       >

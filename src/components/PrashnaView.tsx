@@ -5,6 +5,11 @@ import { Compass, Mic, MicOff, Zap } from 'lucide-react';
 import { BirthProfile, JamakkolData } from '../types/astro';
 import { calculateJamakkolPrashna } from '../lib/panchangamAndPrashna';
 import { PLANET_META, RASIS } from '../lib/constants';
+import {
+  acquireScopedAbort,
+  cancelScopedRequest,
+  streamPrashna,
+} from '../services/geminiService';
 
 interface PrashnaViewProps {
   profile: BirthProfile;
@@ -103,6 +108,7 @@ export function PrashnaView({ profile }: PrashnaViewProps) {
 
   useEffect(() => {
     return () => {
+      cancelScopedRequest('prashna-stream');
       try {
         recognitionRef.current?.stop();
       } catch {
@@ -167,6 +173,7 @@ export function PrashnaView({ profile }: PrashnaViewProps) {
     }
 
     // Lock the exact pre-computed current-second Jamakkol board with ZERO recalculation lag
+    const controller = acquireScopedAbort('prashna-stream');
     const snapshot = liveJamakkol;
     setLockedJamakkol(snapshot);
     setQuestion(q);
@@ -174,54 +181,21 @@ export function PrashnaView({ profile }: PrashnaViewProps) {
     setError(null);
     setRawStream('');
 
+    let accumulated = '';
     try {
-      const res = await fetch('/api/astro/prashna-stream', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          question: q,
-          jamakkol: snapshot,
-          language: profile.language,
-          userName: profile.name,
-        }),
+      await streamPrashna({
+        question: q,
+        jamakkol: snapshot as unknown as Record<string, unknown>,
+        language: profile.language,
+        userName: profile.name,
+        signal: controller.signal,
+        onChunk: (delta) => {
+          accumulated += delta;
+          setRawStream(accumulated);
+        },
       });
-
-      if (!res.ok || !res.body) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Could not reach Jamakkol live oracle.');
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let accumulated = '';
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split('\n\n');
-        buffer = events.pop() || '';
-
-        for (const ev of events) {
-          const line = ev.trim();
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (!payload) continue;
-          try {
-            const parsed = JSON.parse(payload) as { text?: string; error?: string };
-            if (parsed.error) {
-              setError(parsed.error);
-            } else if (parsed.text) {
-              accumulated += parsed.text;
-              setRawStream(accumulated);
-            }
-          } catch {
-            // ignore partial frame
-          }
-        }
-      }
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : 'Network error while consulting the live oracle.');
     } finally {
       setStreaming(false);

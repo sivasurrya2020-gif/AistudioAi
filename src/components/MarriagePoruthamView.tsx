@@ -1,29 +1,66 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import ReactMarkdown from 'react-markdown';
-import { Baby, Briefcase, CheckCircle2, HeartHandshake, Loader2, Share2, ShieldAlert, ShieldCheck, ShieldX } from 'lucide-react';
+import {
+  Baby,
+  Briefcase,
+  Bug,
+  Check,
+  CheckCircle2,
+  Copy,
+  FileText,
+  Grid2x2,
+  HeartHandshake,
+  Loader2,
+  Share2,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldX,
+  Sparkles,
+} from 'lucide-react';
 import {
   BirthProfile,
   BusinessSynastryResult,
   ChildBlueprintResult,
   CompatibilityResult,
   MarriageCallContext,
+  MarriagePillarItem,
   PlaceResult,
 } from '../types/astro';
 import { buildChartSummaryForAI, calculateJathagam } from '../lib/vedicEngine';
 import { calculateCompatibility } from '../lib/compatibilityEngine';
+import { buildCoupleFingerprint } from '../lib/coupleFingerprint';
+import { NAKSHATRAS } from '../lib/constants';
 import { calculateBusinessSynastry, calculateChildBlueprint } from '../lib/synastryEngines';
 import { downloadCoupleStoryCard } from '../lib/cosmicCard';
 import { PlaceAutocomplete } from './PlaceAutocomplete';
 import { MarriageVoiceNarrator } from './MarriageVoiceNarrator';
 import { MarriageChartCompareBoard } from './MarriageChartCompareBoard';
+import {
+  CosmicAlignmentLoader,
+  HeroScoreRing,
+  MarriageBentoPillarCard,
+  MarriageEvolutionTimeline,
+  TenPillarVisualPulseGrid,
+} from './MarriageVisualShowcase';
 import { TimePicker12Hour } from './TimePicker12Hour';
 import { formatTime12Hour } from '../lib/timeFormat';
+import {
+  acquireScopedAbort,
+  cancelScopedRequest,
+  fetchBusinessMatchNarrative,
+  fetchChildBlueprintNarrative,
+  fetchCompatibilityNarrative,
+  fetchUniqueMarriageReport,
+} from '../services/geminiService';
+
+type MarriageResultTab = 'report' | 'charts' | 'debug';
 
 type SynastryMode = 'marriage' | 'business' | 'child';
 
 interface MarriagePoruthamViewProps {
   activeProfile: BirthProfile;
+  adminDebugUnlocked?: boolean;
   onOpenMarriageCall?: (ctx: MarriageCallContext) => void;
 }
 
@@ -86,6 +123,7 @@ function ScoreRing({ score, isYes, size = 132 }: { score: number; isYes?: boolea
 
 export function MarriagePoruthamView({
   activeProfile,
+  adminDebugUnlocked = false,
   onOpenMarriageCall,
 }: MarriagePoruthamViewProps) {
   const profilePlace: PlaceResult = {
@@ -124,6 +162,27 @@ export function MarriagePoruthamView({
   const [narrative, setNarrative] = useState<string | null>(null);
   const [narrativeLoading, setNarrativeLoading] = useState(false);
 
+  // Fresh-run isolation, unique Gemini report, and 3-tab results switcher
+  const [matchRunId, setMatchRunId] = useState<number>(0);
+  const runIdRef = useRef<number>(0);
+  const [resultTab, setResultTab] = useState<MarriageResultTab>('report');
+  const [uniqueLoading, setUniqueLoading] = useState(false);
+  const [uniqueError, setUniqueError] = useState<string | null>(null);
+  const [coupleFingerprint, setCoupleFingerprint] = useState<Record<string, unknown> | null>(null);
+  const [copiedJson, setCopiedJson] = useState(false);
+  const [mobileFormStep, setMobileFormStep] = useState<'bride' | 'groom'>('bride');
+  const [highlightedPillar, setHighlightedPillar] = useState<string | null>(null);
+
+  const handleJumpToPillar = (pillarId: string) => {
+    setResultTab('report');
+    setHighlightedPillar(pillarId);
+    window.setTimeout(() => {
+      const el = document.getElementById(`pillar-${pillarId}`) || document.getElementById('pillar-evolution');
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    window.setTimeout(() => setHighlightedPillar((prev) => (prev === pillarId ? null : prev)), 2400);
+  };
+
   const [childForm, setChildForm] = useState<PersonFormState>({
     name: '',
     dob: '2016-05-14',
@@ -132,18 +191,135 @@ export function MarriagePoruthamView({
     place: profilePlace,
   });
 
+  const isValidDob = (dob: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(dob);
+  const isValidTob = (tob: string): boolean => /^\d{2}:\d{2}$/.test(tob);
+  const isValidPlace = (p: PlaceResult | null): p is PlaceResult =>
+    Boolean(p && Number.isFinite(p.lat) && Number.isFinite(p.lng) && typeof p.timezone === 'string' && p.timezone.trim().length > 0);
+
+  useEffect(() => {
+    return () => {
+      cancelScopedRequest('marriage-unique-report');
+      cancelScopedRequest('marriage-narrative');
+    };
+  }, []);
+
+  const fetchUniqueMarriageReportData = async (
+    currentRunId: number,
+    bName: string,
+    gName: string,
+    compat: CompatibilityResult,
+    fp: Record<string, unknown>
+  ) => {
+    const controller = acquireScopedAbort('marriage-unique-report');
+    setUniqueLoading(true);
+    setUniqueError(null);
+    const cacheKey = `marriage_unique_${bride.dob}_${bride.tob}_${bride.place?.lat}_${groom.dob}_${groom.tob}_${groom.place?.lat}_${activeProfile.language}_${compat.overallScore}`;
+    try {
+      const r = await fetchUniqueMarriageReport({
+        cacheKey,
+        brideName: bName,
+        groomName: gName,
+        language: activeProfile.language,
+        verdict: compat.verdict,
+        overallScore: compat.overallScore,
+        coupleFingerprint: fp,
+        signal: controller.signal,
+      });
+      if (runIdRef.current !== currentRunId) return; // Discard stale response
+      setResult((prev) => {
+        if (!prev || runIdRef.current !== currentRunId) return prev;
+        const nextPos = Array.isArray(r.realLifePositives) && r.realLifePositives.length >= 2
+          ? r.realLifePositives
+          : prev.realLifePositives;
+        const nextNeg = Array.isArray(r.realLifeNegatives) && r.realLifeNegatives.length >= 2
+          ? r.realLifeNegatives
+          : prev.realLifeNegatives;
+        return {
+          ...prev,
+          lifetimeCheck: {
+            ...prev.lifetimeCheck,
+            label: r.lifetimeLabel || prev.lifetimeCheck.label,
+            detail: r.lifetimeDetail || prev.lifetimeCheck.detail,
+          },
+          evolutionTimeline: r.evolutionTimeline || prev.evolutionTimeline,
+          d1d9Harmony: {
+            ...prev.d1d9Harmony,
+            d1Summary: r.d1Summary || prev.d1d9Harmony.d1Summary,
+            d9Summary: r.d9Summary || prev.d1d9Harmony.d9Summary,
+            weddingWindow: r.weddingWindow || prev.d1d9Harmony.weddingWindow,
+          },
+          realLifePositives: nextPos,
+          realLifeNegatives: nextNeg,
+          realLifeReasons: prev.verdict === 'YES' ? nextPos : nextNeg,
+          strengths: nextPos,
+          redFlags: nextNeg,
+          finalTakeaway: r.finalTakeaway || prev.finalTakeaway,
+          aToZReport:
+            Array.isArray(r.aToZReport) && r.aToZReport.length >= 8
+              ? r.aToZReport
+              : prev.aToZReport,
+        };
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (runIdRef.current === currentRunId) {
+        setUniqueError(
+          err instanceof Error
+            ? err.message
+            : 'Network interrupted while crafting personalized report — baseline chart math shown.'
+        );
+      }
+    } finally {
+      if (runIdRef.current === currentRunId) {
+        setUniqueLoading(false);
+      }
+    }
+  };
+
   const handleCalculate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bride.name.trim() || !bride.place || !groom.name.trim() || !groom.place) {
-      setFormError('Please enter name, birth date, and select exact birth locations for both Bride and Groom.');
+
+    // IMMEDIATELY clear any previous results, AI text, and audio state (zero stale bleed!)
+    cancelScopedRequest('marriage-unique-report');
+    cancelScopedRequest('marriage-narrative');
+    const nextRunId = runIdRef.current + 1;
+    runIdRef.current = nextRunId;
+    setMatchRunId(nextRunId);
+    setResult(null);
+    setBizResult(null);
+    setChildResult(null);
+    setNarrative(null);
+    setUniqueError(null);
+    setUniqueLoading(false);
+    setCoupleFingerprint(null);
+    setCopiedJson(false);
+    setResultTab('report');
+
+    const bName = bride.name.trim();
+    const gName = groom.name.trim();
+
+    if (!bName || !gName) {
+      setFormError('Please enter full names for both Bride and Groom.');
       return;
     }
+    if (!isValidDob(bride.dob) || !isValidDob(groom.dob)) {
+      setFormError('Please enter valid birth dates for both Bride and Groom.');
+      return;
+    }
+    if ((!bride.timeUnknown && !isValidTob(bride.tob)) || (!groom.timeUnknown && !isValidTob(groom.tob))) {
+      setFormError('Please select valid 12-hour AM/PM birth times (or mark Unknown) for both Bride and Groom.');
+      return;
+    }
+    if (!isValidPlace(bride.place) || !isValidPlace(groom.place)) {
+      setFormError('Please select BOTH Bride and Groom birth cities from the autocomplete dropdown (exact coordinates & timezone required).');
+      return;
+    }
+
     setFormError(null);
-    setNarrative(null);
 
     const brideProfile: BirthProfile = {
-      id: 'bride',
-      name: bride.name.trim(),
+      id: `bride-${nextRunId}`,
+      name: bName,
       gender: 'female',
       dob: bride.dob,
       tob: bride.tob,
@@ -160,8 +336,8 @@ export function MarriagePoruthamView({
     };
 
     const groomProfile: BirthProfile = {
-      id: 'groom',
-      name: groom.name.trim(),
+      id: `groom-${nextRunId}`,
+      name: gName,
       gender: 'male',
       dob: groom.dob,
       tob: groom.tob,
@@ -180,13 +356,14 @@ export function MarriagePoruthamView({
     const brideChart = calculateJathagam(brideProfile);
     const groomChart = calculateJathagam(groomProfile);
     if (mode === 'business') {
-      setBizResult(calculateBusinessSynastry(bride.name.trim(), brideChart, groom.name.trim(), groomChart));
-      setResult(null);
-      setChildResult(null);
+      setBizResult(calculateBusinessSynastry(bName, brideChart, gName, groomChart));
     } else {
-      setResult(calculateCompatibility(brideChart, groomChart, activeProfile.language));
-      setBizResult(null);
-      setChildResult(null);
+      const compat = calculateCompatibility(brideChart, groomChart, activeProfile.language);
+      const fp = buildCoupleFingerprint(bName, gName, brideChart, groomChart, compat);
+      const enriched: CompatibilityResult = { ...compat, coupleFingerprint: fp };
+      setResult(enriched);
+      setCoupleFingerprint(fp);
+      void fetchUniqueMarriageReportData(nextRunId, bName, gName, enriched, fp);
     }
   };
 
@@ -223,12 +400,11 @@ export function MarriagePoruthamView({
 
   const fetchBizNarrative = async () => {
     if (!bizResult) return;
+    const controller = acquireScopedAbort('marriage-narrative');
     setNarrativeLoading(true);
     try {
-      const res = await fetch('/api/astro/business-match', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const text = await fetchBusinessMatchNarrative(
+        {
           partnerAName: bizResult.roleSplit.partnerAName,
           partnerBName: bizResult.roleSplit.partnerBName,
           language: activeProfile.language,
@@ -244,13 +420,13 @@ export function MarriagePoruthamView({
             synergyHighlights: bizResult.synergyHighlights,
             watchOuts: bizResult.watchOuts,
           },
-        }),
-      });
-      const data = await res.json();
-      if (res.ok) setNarrative(data.narrative);
-      else setFormError(data.error || 'Could not generate business guidance.');
-    } catch {
-      setFormError('Network error while generating business guidance.');
+        },
+        controller.signal
+      );
+      setNarrative(text);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setFormError(err instanceof Error ? err.message : 'Could not generate business guidance.');
     } finally {
       setNarrativeLoading(false);
     }
@@ -258,12 +434,11 @@ export function MarriagePoruthamView({
 
   const fetchChildNarrative = async () => {
     if (!childResult) return;
+    const controller = acquireScopedAbort('marriage-narrative');
     setNarrativeLoading(true);
     try {
-      const res = await fetch('/api/astro/child-blueprint', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const text = await fetchChildBlueprintNarrative(
+        {
           childName: childForm.name.trim(),
           language: activeProfile.language,
           summary: {
@@ -277,13 +452,13 @@ export function MarriagePoruthamView({
             nakshatra: childResult.childChart.moonRasi.nakshatraName,
             lagna: childResult.childChart.lagna.rasiName,
           },
-        }),
-      });
-      const data = await res.json();
-      if (res.ok) setNarrative(data.narrative);
-      else setFormError(data.error || 'Could not generate child blueprint.');
-    } catch {
-      setFormError('Network error while generating child blueprint.');
+        },
+        controller.signal
+      );
+      setNarrative(text);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setFormError(err instanceof Error ? err.message : 'Could not generate child blueprint.');
     } finally {
       setNarrativeLoading(false);
     }
@@ -300,12 +475,11 @@ export function MarriagePoruthamView({
 
   const fetchNarrative = async () => {
     if (!result) return;
+    const controller = acquireScopedAbort('marriage-narrative');
     setNarrativeLoading(true);
     try {
-      const res = await fetch('/api/astro/compatibility-narrative', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const text = await fetchCompatibilityNarrative(
+        {
           brideName: bride.name,
           groomName: groom.name,
           language: activeProfile.language,
@@ -323,13 +497,13 @@ export function MarriagePoruthamView({
             finalTakeaway: result.finalTakeaway,
             hiddenAuditSummary: buildHiddenAuditSummary(result),
           },
-        }),
-      });
-      const data = await res.json();
-      if (res.ok) setNarrative(data.narrative);
-      else setFormError(data.error || 'Could not generate consultation narrative.');
-    } catch {
-      setFormError('Network error while generating narrative.');
+        },
+        controller.signal
+      );
+      setNarrative(text);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setFormError(err instanceof Error ? err.message : 'Could not generate consultation narrative.');
     } finally {
       setNarrativeLoading(false);
     }
@@ -352,25 +526,30 @@ export function MarriagePoruthamView({
         realLifeReasons: result.realLifeReasons,
         finalTakeaway: result.finalTakeaway,
         hiddenAuditSummary: buildHiddenAuditSummary(result),
+        coupleFingerprint: coupleFingerprint || result.coupleFingerprint,
         brideChartSummary: buildChartSummaryForAI(result.brideChart, bride.dob, activeProfile.language),
         groomChartSummary: buildChartSummaryForAI(result.groomChart, groom.dob, activeProfile.language),
       }
     : null;
 
   const isMarriageYes = result?.verdict === 'YES';
+  const effectiveResultTab: MarriageResultTab =
+    resultTab === 'debug' && !adminDebugUnlocked ? 'report' : resultTab;
   const verdictStyle = isMarriageYes
     ? {
-        border: 'border-emerald-400/55',
-        bg: 'bg-gradient-to-br from-emerald-500/[0.14] via-[#0B1F1B]/80 to-[#E5C158]/[0.08]',
-        shadow: 'shadow-[0_0_60px_rgba(52,211,153,0.16)]',
+        border: 'border-emerald-400/50',
+        bg: 'bg-gradient-to-br from-[#06241C]/90 via-[#081A17]/90 to-[#1E1A0C]/85',
+        shadow: 'shadow-[0_0_70px_rgba(16,185,129,0.18)]',
         text: 'text-emerald-300',
+        badge: 'border-emerald-400/45 bg-emerald-500/18 text-emerald-200',
         icon: CheckCircle2,
       }
     : {
         border: 'border-rose-500/55',
-        bg: 'bg-gradient-to-br from-rose-600/[0.16] via-[#220B13]/85 to-rose-950/60',
-        shadow: 'shadow-[0_0_60px_rgba(244,63,94,0.18)]',
+        bg: 'bg-gradient-to-br from-[#2A0A10]/92 via-[#1A080C]/92 to-[#0F070A]/90',
+        shadow: 'shadow-[0_0_70px_rgba(239,68,68,0.2)]',
         text: 'text-rose-300',
+        badge: 'border-rose-400/45 bg-rose-500/18 text-rose-200',
         icon: ShieldAlert,
       };
 
@@ -379,7 +558,7 @@ export function MarriagePoruthamView({
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.35 }}
-      className="space-y-8"
+      className="mx-auto w-full max-w-6xl space-y-6 overflow-x-hidden"
     >
       {/* Multi-Relationship Mode Switcher */}
       <div className="cosmic-scroll flex items-center gap-1 overflow-x-auto rounded-2xl border border-white/10 bg-[#080C1D]/90 p-1.5 w-fit max-w-full">
@@ -499,9 +678,32 @@ export function MarriagePoruthamView({
           </p>
         </div>
 
+        {/* Mobile 2-Step Bride → Groom Tabbed Wizard (< lg) */}
+        <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-[#050814]/85 p-1 lg:hidden">
+          {(
+            [
+              { id: 'bride', label: mode === 'business' ? '1. Partner A' : '1. Bride Details' },
+              { id: 'groom', label: mode === 'business' ? '2. Partner B' : '2. Groom Details' },
+            ] as const
+          ).map((step) => (
+            <button
+              key={step.id}
+              type="button"
+              onClick={() => setMobileFormStep(step.id)}
+              className={`min-h-[42px] rounded-lg px-2 text-xs font-semibold transition whitespace-nowrap ${
+                mobileFormStep === step.id
+                  ? 'bg-[#E5C158] text-[#05060F]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              {step.label}
+            </button>
+          ))}
+        </div>
+
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {/* Bride */}
-          <div className="space-y-4 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 sm:p-5">
+          <div className={`${mobileFormStep === 'bride' ? 'block' : 'hidden'} lg:block space-y-4 rounded-2xl border border-[#F9A8D4]/20 bg-[#F9A8D4]/[0.025] p-4 sm:p-5`}>
             <h2 className="font-serif text-xl font-semibold text-[#F9A8D4]">
               {mode === 'business' ? 'Partner A (Co-Founder)' : 'Bride Details (மணமகள்)'}
             </h2>
@@ -512,7 +714,7 @@ export function MarriagePoruthamView({
                 value={bride.name}
                 onChange={(e) => setBride({ ...bride, name: e.target.value })}
                 placeholder="e.g., Priya Lakshmi"
-                className="w-full rounded-xl border border-white/10 bg-[#080C1D]/90 px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#E5C158]/60"
+                className="min-h-[44px] w-full rounded-xl border border-white/10 bg-[#080C1D]/90 px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#E5C158]/60"
               />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[148px_1fr]">
@@ -522,7 +724,7 @@ export function MarriagePoruthamView({
                   type="date"
                   value={bride.dob}
                   onChange={(e) => setBride({ ...bride, dob: e.target.value })}
-                  className="w-full rounded-xl border border-white/10 bg-[#080C1D]/90 px-3 py-2 font-mono text-xs tabular-nums text-white outline-none focus:border-[#E5C158]/60 [color-scheme:dark]"
+                  className="min-h-[44px] w-full rounded-xl border border-white/10 bg-[#080C1D]/90 px-3 py-2 font-mono text-xs tabular-nums text-white outline-none focus:border-[#E5C158]/60 [color-scheme:dark]"
                 />
               </div>
               <div className="space-y-1.5">
@@ -552,10 +754,17 @@ export function MarriagePoruthamView({
               dob={bride.dob}
               onSelect={(place) => setBride({ ...bride, place })}
             />
+            <button
+              type="button"
+              onClick={() => setMobileFormStep('groom')}
+              className="mt-2 flex min-h-[44px] w-full items-center justify-center rounded-xl border border-amber-300/35 bg-amber-300/10 text-xs font-semibold text-[#F9E8B0] lg:hidden"
+            >
+              Next: {mode === 'business' ? 'Partner B Details →' : 'Groom Details →'}
+            </button>
           </div>
 
           {/* Groom */}
-          <div className="space-y-4 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 sm:p-5">
+          <div className={`${mobileFormStep === 'groom' ? 'block' : 'hidden'} lg:block space-y-4 rounded-2xl border border-[#93C5FD]/20 bg-[#93C5FD]/[0.025] p-4 sm:p-5`}>
             <h2 className="font-serif text-xl font-semibold text-[#93C5FD]">
               {mode === 'business' ? 'Partner B (Co-Founder)' : 'Groom Details (மணமகன்)'}
             </h2>
@@ -566,7 +775,7 @@ export function MarriagePoruthamView({
                 value={groom.name}
                 onChange={(e) => setGroom({ ...groom, name: e.target.value })}
                 placeholder="e.g., Karthik Raja"
-                className="w-full rounded-xl border border-white/10 bg-[#080C1D]/90 px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#E5C158]/60"
+                className="min-h-[44px] w-full rounded-xl border border-white/10 bg-[#080C1D]/90 px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#E5C158]/60"
               />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[148px_1fr]">
@@ -576,7 +785,7 @@ export function MarriagePoruthamView({
                   type="date"
                   value={groom.dob}
                   onChange={(e) => setGroom({ ...groom, dob: e.target.value })}
-                  className="w-full rounded-xl border border-white/10 bg-[#080C1D]/90 px-3 py-2 font-mono text-xs tabular-nums text-white outline-none focus:border-[#E5C158]/60 [color-scheme:dark]"
+                  className="min-h-[44px] w-full rounded-xl border border-white/10 bg-[#080C1D]/90 px-3 py-2 font-mono text-xs tabular-nums text-white outline-none focus:border-[#E5C158]/60 [color-scheme:dark]"
                 />
               </div>
               <div className="space-y-1.5">
@@ -606,6 +815,13 @@ export function MarriagePoruthamView({
               dob={groom.dob}
               onSelect={(place) => setGroom({ ...groom, place })}
             />
+            <button
+              type="button"
+              onClick={() => setMobileFormStep('bride')}
+              className="mt-2 flex min-h-[42px] w-full items-center justify-center rounded-xl border border-white/12 bg-white/[0.04] text-xs font-medium text-slate-300 lg:hidden"
+            >
+              ← Back to {mode === 'business' ? 'Partner A' : 'Bride Details'}
+            </button>
           </div>
         </div>
 
@@ -622,7 +838,7 @@ export function MarriagePoruthamView({
           >
             <HeartHandshake className="h-4 w-4" />
             <span>
-              {mode === 'business' ? 'Analyze Business Synergy' : 'Analyze Marriage Compatibility'}
+              {mode === 'business' ? 'Analyze Business Synergy' : 'Check Compatibility'}
             </span>
           </button>
         </div>
@@ -809,342 +1025,468 @@ export function MarriagePoruthamView({
           animate={{ opacity: 1, y: 0 }}
           className="space-y-6"
         >
-          {/* 1. Unmistakable Verdict Banner */}
+          {/* 1. Above-the-Fold Hero Verdict Stage + Lifelong Bond Gauge + Integrated Voice Dock */}
           <section
-            className={`rounded-2xl border p-6 sm:p-8 backdrop-blur-xl ${verdictStyle.border} ${verdictStyle.bg} ${verdictStyle.shadow}`}
+            className={`relative overflow-hidden rounded-3xl border p-5 sm:p-7 backdrop-blur-xl space-y-5 ${verdictStyle.border} ${verdictStyle.bg} ${verdictStyle.shadow}`}
           >
-            <div className="flex flex-col items-center gap-6 md:flex-row md:justify-between">
-              <div className="flex flex-col items-center gap-5 sm:flex-row">
-                <ScoreRing score={result.overallScore} isYes={isMarriageYes} />
-                <div className="text-center sm:text-left">
-                  <div className={`inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-widest ${verdictStyle.text}`}>
-                    <verdictStyle.icon className="h-4 w-4" />
-                    <span>Final Marriage Decision</span>
-                  </div>
-                  <h2 className="mt-1.5 font-serif text-3xl sm:text-4xl font-semibold text-white">
-                    {result.verdictLabel}
-                  </h2>
-                  <p className="mt-1.5 text-base font-medium text-[#F0D788]">{result.verdictTamil}</p>
-                  <p className="mt-2 font-mono text-xs text-slate-300">
-                    {marriageCallContext.brideName} ({bride.dob}, {formatTime12Hour(bride.tob, bride.timeUnknown)}) ×{' '}
-                    {marriageCallContext.groomName} ({groom.dob}, {formatTime12Hour(groom.tob, groom.timeUnknown)})
-                  </p>
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[auto_minmax(0,1fr)_minmax(240px,290px)] lg:items-center">
+              {/* Luminous 360° Score Ring */}
+              <div className="flex justify-center">
+                <HeroScoreRing score={result.overallScore} isYes={isMarriageYes} size={156} />
+              </div>
+
+              {/* Embossed Verdict Identity */}
+              <div className="min-w-0 text-center lg:text-left space-y-2">
+                <div
+                  className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-xs font-semibold uppercase tracking-wider ${verdictStyle.badge}`}
+                >
+                  <verdictStyle.icon className="h-3.5 w-3.5" />
+                  <span>{isMarriageYes ? 'YES — Marriage Pannalam' : 'NO — Marriage Panna Vendam'}</span>
                 </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => downloadCoupleStoryCard(marriageCallContext.brideName, marriageCallContext.groomName, result)}
-                  className="shrink-0 inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 py-2.5 text-xs font-medium text-slate-100 transition hover:border-[#E5C158]/45 hover:text-[#F0D788] whitespace-nowrap"
-                >
-                  <Share2 className="h-3.5 w-3.5 text-[#E5C158]" />
-                  <span>Share Cosmic Card</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={fetchNarrative}
-                  disabled={narrativeLoading}
-                  className="shrink-0 inline-flex items-center gap-2 rounded-xl border border-[#E5C158]/40 bg-[#05060F]/60 px-4 py-2.5 text-xs font-semibold text-[#F0D788] transition hover:bg-[#E5C158]/15 disabled:opacity-60 whitespace-nowrap"
-                >
-                  {narrativeLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                  <span>{narrativeLoading ? 'Preparing Summary...' : 'Read Written Summary'}</span>
-                </button>
-              </div>
-            </div>
-          </section>
-
-          {/* 1B. Side-by-Side D1 (Rasi) & D9 (Navamsa) Visual Chart Comparison Board */}
-          <MarriageChartCompareBoard
-            brideName={marriageCallContext.brideName}
-            groomName={marriageCallContext.groomName}
-            brideChart={result.brideChart}
-            groomChart={result.groomChart}
-            harmony={result.d1d9Harmony}
-            language={activeProfile.language}
-          />
-
-          {/* 2. Long-Lasting Lifetime Stability + 2 / 5 / 10+ Year Evolution */}
-          <section
-            className={`rounded-2xl border p-5 sm:p-6 backdrop-blur-xl space-y-5 ${
-              result.lifetimeCheck.isLongLasting
-                ? 'border-emerald-400/35 bg-emerald-500/[0.06]'
-                : 'border-rose-500/35 bg-rose-500/[0.06]'
-            }`}
-          >
-            <div className="flex items-start gap-4">
-              <div
-                className={`mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
-                  result.lifetimeCheck.isLongLasting
-                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
-                    : 'border-rose-400/40 bg-rose-500/15 text-rose-300'
-                }`}
-              >
-                {result.lifetimeCheck.isLongLasting ? (
-                  <ShieldCheck className="h-5 w-5" />
-                ) : (
-                  <ShieldX className="h-5 w-5" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <p className="font-mono text-[11px] uppercase tracking-wider text-slate-400">
-                  Long-Lasting Lifetime Stability
+                <h2 className="font-serif text-2xl sm:text-4xl font-semibold text-white">
+                  {marriageCallContext.brideName} &amp; {marriageCallContext.groomName}
+                </h2>
+                <p className="text-sm font-medium text-[#F0D788]">{result.verdictTamil}</p>
+                <p className="text-xs text-slate-300">
+                  {bride.dob}, {formatTime12Hour(bride.tob, bride.timeUnknown)} ·{' '}
+                  {groom.dob}, {formatTime12Hour(groom.tob, groom.timeUnknown)}
                 </p>
-                <h3
-                  className={`mt-1 font-serif text-2xl font-semibold ${
-                    result.lifetimeCheck.isLongLasting ? 'text-emerald-300' : 'text-rose-300'
+              </div>
+
+              {/* Lifelong Bond Visual Gauge */}
+              <div className="rounded-2xl border border-white/10 bg-[#050814]/60 p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-300">Lifelong Bond Stability</span>
+                  {result.lifetimeCheck.isLongLasting ? (
+                    <ShieldCheck className="h-4 w-4 text-emerald-300" />
+                  ) : (
+                    <ShieldX className="h-4 w-4 text-rose-300" />
+                  )}
+                </div>
+                <p
+                  className={`font-serif text-base font-semibold leading-snug ${
+                    result.lifetimeCheck.isLongLasting ? 'text-emerald-200' : 'text-rose-200'
                   }`}
                 >
                   {result.lifetimeCheck.label}
-                </h3>
-                <p className="mt-0.5 text-sm text-[#F0D788]/90">{result.lifetimeCheck.labelTamil}</p>
-                <p className="mt-2.5 text-sm leading-relaxed text-slate-200">
-                  {result.lifetimeCheck.detail}
                 </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3 border-t border-white/10 pt-4">
-              {[
-                {
-                  stage: activeProfile.language === 'ta' ? '2 ஆண்டுகள்' : activeProfile.language === 'tanglish' ? 'Year 2 Phase' : '2-Year Outlook',
-                  text: result.evolutionTimeline.year2,
-                },
-                {
-                  stage: activeProfile.language === 'ta' ? '5 ஆண்டுகள்' : activeProfile.language === 'tanglish' ? 'Year 5 Phase' : '5-Year Outlook',
-                  text: result.evolutionTimeline.year5,
-                },
-                {
-                  stage: activeProfile.language === 'ta' ? '10+ ஆண்டுகள்' : activeProfile.language === 'tanglish' ? '10+ Years' : '10+ Year Bond',
-                  text: result.evolutionTimeline.year10Plus,
-                },
-              ].map((step) => (
-                <div
-                  key={step.stage}
-                  className="rounded-xl border border-white/10 bg-[#05060F]/45 p-3.5"
-                >
-                  <p className="font-mono text-[11px] uppercase tracking-wider text-[#E5C158]">
-                    {step.stage}
-                  </p>
-                  <p className="mt-1.5 text-xs leading-relaxed text-slate-200">{step.text}</p>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {/* 3. Honest Real-Life Breakdown: ALWAYS Show BOTH Positives & Negatives */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            {/* Real-Life Positives */}
-            <section className="glass-panel rounded-2xl border border-emerald-400/25 p-5 sm:p-6">
-              <p className="font-mono text-[11px] uppercase tracking-wider text-emerald-300">
-                {activeProfile.language === 'ta'
-                  ? 'நல்லது என்ன நடக்கும்'
-                  : activeProfile.language === 'tanglish'
-                    ? 'Nalladhu Enna Nadakkum'
-                    : 'Real-Life Positives'}
-              </p>
-              <h3 className="mt-1 font-serif text-2xl font-semibold text-white">
-                {activeProfile.language === 'ta'
-                  ? 'உறவின் பலங்கள்'
-                  : activeProfile.language === 'tanglish'
-                    ? 'Indha Match-oda Strengths'
-                    : 'What Works Well Together'}
-              </h3>
-              <ul className="mt-4 space-y-2.5">
-                {result.realLifePositives.map((item, idx) => (
-                  <li
-                    key={idx}
-                    className="flex items-start gap-3 rounded-xl border border-emerald-400/20 bg-emerald-500/[0.06] px-4 py-3 text-sm leading-relaxed text-emerald-50"
-                  >
-                    <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-
-            {/* Real-Life Negatives / Honest Challenges */}
-            <section
-              className={`glass-panel rounded-2xl border p-5 sm:p-6 ${
-                isMarriageYes ? 'border-amber-400/25' : 'border-rose-400/30'
-              }`}
-            >
-              <p
-                className={`font-mono text-[11px] uppercase tracking-wider ${
-                  isMarriageYes ? 'text-amber-300' : 'text-rose-300'
-                }`}
-              >
-                {activeProfile.language === 'ta'
-                  ? 'என்ன பிரச்சினை வரலாம்'
-                  : activeProfile.language === 'tanglish'
-                    ? 'Enna Prachinai Varalam'
-                    : isMarriageYes
-                      ? 'Honest Everyday Challenges'
-                      : 'Serious Real-Life Risks'}
-              </p>
-              <h3 className="mt-1 font-serif text-2xl font-semibold text-white">
-                {activeProfile.language === 'ta'
-                  ? isMarriageYes
-                    ? 'கவனிக்க வேண்டிய சின்ன விஷயங்கள்'
-                    : 'தவிர்ப்பதற்கான முக்கிய காரணங்கள்'
-                  : activeProfile.language === 'tanglish'
-                    ? isMarriageYes
-                      ? 'Manageable Daily Friction'
-                      : 'Major Problems to Watch Out'
-                    : isMarriageYes
-                      ? 'Minor Friction to Handle Calmly'
-                      : 'Core Breakdown Risks'}
-              </h3>
-              <ul className="mt-4 space-y-2.5">
-                {result.realLifeNegatives.map((item, idx) => (
-                  <li
-                    key={idx}
-                    className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm leading-relaxed ${
-                      isMarriageYes
-                        ? 'border-amber-400/20 bg-amber-500/[0.06] text-amber-50'
-                        : 'border-rose-400/20 bg-rose-500/[0.06] text-rose-50'
+                <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                  <motion.div
+                    className={`h-full rounded-full ${
+                      result.lifetimeCheck.isLongLasting
+                        ? 'bg-gradient-to-r from-emerald-400 to-[#E5C158]'
+                        : 'bg-gradient-to-r from-rose-500 to-rose-800'
                     }`}
+                    initial={{ scaleX: 0 }}
+                    animate={{ scaleX: Math.max(0.1, result.d1d9Harmony.d9Score / 100) }}
+                    style={{ transformOrigin: 'left' }}
+                    transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => downloadCoupleStoryCard(marriageCallContext.brideName, marriageCallContext.groomName, result)}
+                    className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 text-[11px] font-medium text-slate-100 transition hover:border-amber-300/45 hover:text-[#F0D788] whitespace-nowrap"
                   >
-                    <span
-                      className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                        isMarriageYes ? 'bg-amber-400' : 'bg-rose-400'
-                      }`}
-                    />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          </div>
-
-          {/* 3B. Complete A-to-Z 50-Year Master Marriage Report (10 Real-Life Pillars) */}
-          <section className="glass-panel rounded-2xl p-5 sm:p-6 space-y-5">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <p className="font-mono text-[11px] uppercase tracking-wider text-[#E5C158]">
-                  {activeProfile.language === 'ta'
-                    ? 'A முதல் Z முழு திருமண அறிக்கை'
-                    : 'Complete A-to-Z 50-Year Master Marriage Report'}
-                </p>
-                <h3 className="mt-1 font-serif text-2xl sm:text-3xl font-semibold text-white">
-                  {activeProfile.language === 'ta'
-                    ? '10 முக்கிய வாழ்க்கைப் பிரிவுகள் (நேர்மறை & எதிர்மறை)'
-                    : 'All 10 Real-Life Pillars · Honest Positives & Challenges'}
-                </h3>
-                <p className="mt-1 text-xs text-slate-400">
-                  {activeProfile.language === 'ta'
-                    ? 'எளிய நிஜ வாழ்க்கை மொழியில் தனிப்பட்ட, தொழில், தாம்பத்திய, பணம், ஆயுள், குழந்தை மற்றும் குடும்பப் பலன்கள்.'
-                    : 'Plain everyday guidance across personal, career, intimacy, finance, longevity, parenthood, family, trust, crisis survival & timing.'}
-                </p>
-              </div>
-              <div className="shrink-0 rounded-xl border border-[#E5C158]/30 bg-[#E5C158]/10 px-3.5 py-2 text-right">
-                <p className="font-mono text-[10px] uppercase tracking-wider text-[#F0D788]/80">
-                  {activeProfile.language === 'ta' ? 'சிறந்த திருமண காலம்' : 'Best Timing'}
-                </p>
-                <p className="text-xs font-semibold text-[#F9E8B0]">{result.d1d9Harmony.weddingWindow}</p>
+                    <Share2 className="h-3.5 w-3.5 text-[#E5C158]" />
+                    <span>Share Card</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={fetchNarrative}
+                    disabled={narrativeLoading}
+                    className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 text-[11px] font-semibold text-[#F0D788] transition hover:bg-amber-300/20 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {narrativeLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                    <span>{narrativeLoading ? 'Writing...' : 'Summary'}</span>
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {result.aToZReport.map((pillar) => {
-                const tone =
-                  pillar.rating === 'Strong'
-                    ? {
-                        border: 'border-emerald-400/25',
-                        badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30',
-                        bar: 'bg-emerald-400',
-                      }
-                    : pillar.rating === 'Balanced'
-                      ? {
-                          border: 'border-[#E5C158]/25',
-                          badge: 'bg-[#E5C158]/15 text-[#F0D788] border-[#E5C158]/30',
-                          bar: 'bg-[#E5C158]',
-                        }
-                      : {
-                          border: 'border-rose-400/30',
-                          badge: 'bg-rose-500/15 text-rose-300 border-rose-400/30',
-                          bar: 'bg-rose-400',
-                        };
-
-                return (
-                  <article
-                    key={pillar.id}
-                    className={`rounded-2xl border ${tone.border} bg-[#060917]/65 p-4 sm:p-5 space-y-3`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="font-mono text-[10px] uppercase tracking-wider text-[#E5C158]/80">
-                          {String(pillar.number).padStart(2, '0')} · {pillar.subtitle}
-                        </p>
-                        <h4 className="mt-0.5 font-serif text-lg sm:text-xl font-semibold text-white leading-snug">
-                          {pillar.title}
-                        </h4>
-                      </div>
-                      <span
-                        className={`shrink-0 rounded-lg border px-2.5 py-1 font-mono text-xs font-semibold tabular-nums ${tone.badge}`}
-                      >
-                        {pillar.score}%
-                      </span>
-                    </div>
-
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
-                      <div
-                        className={`h-full rounded-full transition-all duration-500 ${tone.bar}`}
-                        style={{ width: `${pillar.score}%` }}
-                      />
-                    </div>
-
-                    <div className="space-y-2 text-xs leading-relaxed">
-                      <div className="rounded-xl border border-emerald-400/15 bg-emerald-500/[0.05] px-3 py-2 text-emerald-50">
-                        <span className="font-semibold text-emerald-300">
-                          {activeProfile.language === 'ta' ? 'நல்லது: ' : 'Positive: '}
-                        </span>
-                        {pillar.positive}
-                      </div>
-                      <div className="rounded-xl border border-amber-400/15 bg-amber-500/[0.05] px-3 py-2 text-amber-50">
-                        <span className="font-semibold text-amber-300">
-                          {activeProfile.language === 'ta' ? 'கவனிக்க: ' : 'Watch Out: '}
-                        </span>
-                        {pillar.negative}
-                      </div>
-                    </div>
-
-                    <p className="border-t border-white/[0.06] pt-2 text-[11px] font-medium text-[#F0D788]/90">
-                      {pillar.insight}
-                    </p>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* 4. Clear Final Takeaway + AI Voice Verdict Narrator + Live Call Handoff */}
-          <section className="glass-panel rounded-2xl p-5 sm:p-6 space-y-5">
-            <div>
-              <p className="font-mono text-[11px] uppercase tracking-wider text-[#E5C158]">
-                Clear Final Takeaway
-              </p>
-              <p
-                className={`mt-2 text-lg font-medium leading-relaxed ${
-                  isMarriageYes ? 'text-emerald-200' : 'text-rose-200'
-                }`}
-              >
-                {result.finalTakeaway}
-              </p>
-            </div>
-
+            {/* Integrated Voice Action Dock inside Hero Stage */}
             <MarriageVoiceNarrator
+              key={matchRunId}
               language={activeProfile.language}
               context={marriageCallContext}
+              compact
               onAskOnLiveCall={() => onOpenMarriageCall?.(marriageCallContext)}
             />
-
-            {narrative && (
-              <div className="prose prose-invert prose-sm max-w-none border-t border-white/10 pt-5 text-slate-200">
-                <ReactMarkdown>{narrative}</ReactMarkdown>
-              </div>
-            )}
           </section>
+
+          {/* Dual-Orbit Cosmic Alignment Loader (while unique Gemini report streams) */}
+          {uniqueLoading && (
+            <CosmicAlignmentLoader
+              brideName={marriageCallContext.brideName}
+              groomName={marriageCallContext.groomName}
+              language={activeProfile.language}
+            />
+          )}
+
+          {uniqueError && (
+            <p className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+              {uniqueError}
+            </p>
+          )}
+
+          {/* Switcher Bar (Debug Proof tab only visible when unlocked via 5x logo tap or Ctrl+Shift+D) */}
+          <div className="cosmic-scroll flex items-center gap-1 overflow-x-auto rounded-2xl border border-white/10 bg-[#080C1D]/90 p-1.5 w-fit max-w-full">
+            {(
+              [
+                { id: 'report', label: 'Visual Report & A-to-Z', icon: FileText },
+                { id: 'charts', label: 'D1 & D9 Visual Charts', icon: Grid2x2 },
+                ...(adminDebugUnlocked ? [{ id: 'debug' as const, label: 'Debug Proof', icon: Bug }] : []),
+              ] as const
+            ).map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setResultTab(t.id)}
+                  className={`inline-flex min-h-[38px] shrink-0 items-center gap-2 rounded-xl px-4 py-2 text-xs font-medium transition whitespace-nowrap ${
+                    effectiveResultTab === t.id
+                      ? 'bg-[#E5C158] text-[#05060F]'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Viewport-Fit D1 & D9 Chart Stage */}
+          {effectiveResultTab === 'charts' && (
+            <MarriageChartCompareBoard
+              brideName={marriageCallContext.brideName}
+              groomName={marriageCallContext.groomName}
+              brideChart={result.brideChart}
+              groomChart={result.groomChart}
+              harmony={result.d1d9Harmony}
+              language={activeProfile.language}
+            />
+          )}
+
+          {/* Secret Admin Debug Proof Panel (unlocked via 5x logo tap / Ctrl+Shift+D) */}
+          {effectiveResultTab === 'debug' && adminDebugUnlocked && (
+            <section className="glass-panel rounded-2xl border border-[#E5C158]/30 p-5 sm:p-6 space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="font-mono text-[11px] uppercase tracking-wider text-[#E5C158]">
+                    Admin Verification · Granular Calculation Proof
+                  </p>
+                  <h3 className="mt-1 font-serif text-2xl font-semibold text-white">
+                    Continuous Math Breakdown (Run #{matchRunId})
+                  </h3>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-[#05060F]/70 px-4 py-2 font-mono text-xs text-slate-200">
+                  {result.granularBreakdown.kattaTotal} + {result.granularBreakdown.poruthamTotal} +{' '}
+                  {result.granularBreakdown.tharaTotal} ={' '}
+                  <strong className="text-[#F0D788]">{result.granularBreakdown.finalRawSum}</strong> →{' '}
+                  <strong className="text-white">{result.overallScore}% ({result.verdict})</strong>
+                </div>
+              </div>
+
+              {result.granularBreakdown.severeDealbreakerReason && (
+                <div className="rounded-xl border border-rose-400/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+                  <strong>Dealbreaker Trigger:</strong> {result.granularBreakdown.severeDealbreakerReason}
+                </div>
+              )}
+
+              {/* A. Jathaga Katta Sub-Scores (0-60) */}
+              <div>
+                <p className="mb-2 font-mono text-[11px] uppercase tracking-wider text-slate-300">
+                  A. Jathaga Katta Porutham — {result.granularBreakdown.kattaTotal} / 60 pts
+                </p>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  {[
+                    { label: '7th Harmony (D1+D9)', val: `${result.granularBreakdown.h7HarmonyPts} / 15` },
+                    { label: '8th Longevity', val: `${result.granularBreakdown.h8LongevityPts} / 12` },
+                    { label: '2nd & 12th Houses', val: `${result.granularBreakdown.h2h12Pts} / 12` },
+                    {
+                      label: `Dosha Samyam (Δ ${result.granularBreakdown.doshaDeltaPct}%)`,
+                      val: `${result.granularBreakdown.doshaSamyamPts} / 13`,
+                    },
+                    { label: '10-Yr Dasa Sync', val: `${result.granularBreakdown.dasaSyncPts} / 8` },
+                  ].map((item) => (
+                    <div key={item.label} className="rounded-xl border border-white/10 bg-[#05060F]/60 p-3">
+                      <p className="text-[10px] text-slate-400">{item.label}</p>
+                      <p className="mt-1 font-mono text-base font-semibold tabular-nums text-[#F0D788]">
+                        {item.val}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-2 font-mono text-[11px] text-slate-400">
+                  Malefic Index: Bride = {result.granularBreakdown.brideMaleficIndex} · Groom ={' '}
+                  {result.granularBreakdown.groomMaleficIndex} · Sevvaai Cancelled (B:
+                  {String(result.hiddenMasterBreakdown.sevvaaiCancelledBride)}, G:
+                  {String(result.hiddenMasterBreakdown.sevvaaiCancelledGroom)})
+                </p>
+              </div>
+
+              {/* B. Weighted 10 Porutham Table (0-25) & C. Bidirectional Thara (0-15) */}
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                <div className="rounded-xl border border-white/10 bg-[#05060F]/60 p-4">
+                  <p className="mb-2.5 font-mono text-[11px] uppercase tracking-wider text-slate-300">
+                    B. Weighted 10 Porutham — {result.granularBreakdown.poruthamTotal} / 25 pts
+                  </p>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left font-mono text-[11px]">
+                      <thead>
+                        <tr className="border-b border-white/10 text-slate-400">
+                          <th className="py-1.5 pr-2">Porutham</th>
+                          <th className="py-1.5 pr-2">Earned / Max</th>
+                          <th className="py-1.5">Pass</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {result.granularBreakdown.poruthamWeights.map((row) => (
+                          <tr key={row.name} className="border-b border-white/[0.05] text-slate-200">
+                            <td className="py-1.5 pr-2">{row.name}</td>
+                            <td className="py-1.5 pr-2 tabular-nums">
+                              {row.earned} / {row.max}
+                            </td>
+                            <td className={row.passed ? 'text-emerald-300' : 'text-rose-300'}>
+                              {row.passed ? 'PASS' : 'MISS'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-white/10 bg-[#05060F]/60 p-4">
+                    <p className="mb-2 font-mono text-[11px] uppercase tracking-wider text-slate-300">
+                      C. Bidirectional Thara Palan — {result.granularBreakdown.tharaTotal} / 15 pts
+                    </p>
+                    <div className="space-y-2 text-xs text-slate-200">
+                      <div className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2">
+                        <span>
+                          Bride → Groom: <strong>{result.tharaPalan.brideToGroom.taraName}</strong> (#
+                          {result.tharaPalan.brideToGroom.taraNumber})
+                        </span>
+                        <span className="font-mono text-[#F0D788]">
+                          {result.granularBreakdown.tharaBrideToGroomPts} / 7.5
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2">
+                        <span>
+                          Groom → Bride: <strong>{result.tharaPalan.groomToBride.taraName}</strong> (#
+                          {result.tharaPalan.groomToBride.taraNumber})
+                        </span>
+                        <span className="font-mono text-[#F0D788]">
+                          {result.granularBreakdown.tharaGroomToBridePts} / 7.5
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Distinct Chart Proof */}
+                  <div className="rounded-xl border border-white/10 bg-[#05060F]/60 p-4 space-y-2">
+                    <p className="font-mono text-[11px] uppercase tracking-wider text-slate-300">
+                      Distinct Sidereal Chart Proof
+                    </p>
+                    {(
+                      [
+                        { label: `Bride (${marriageCallContext.brideName})`, c: result.brideChart },
+                        { label: `Groom (${marriageCallContext.groomName})`, c: result.groomChart },
+                      ] as const
+                    ).map(({ label, c }) => {
+                      const nak = NAKSHATRAS[c.moonRasi.nakshatraIndex];
+                      const moonPlanet = c.planets.find((p) => p.id === 'Moon');
+                      return (
+                        <div
+                          key={label}
+                          className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 font-mono text-[11px] text-slate-200 space-y-0.5"
+                        >
+                          <p className="text-[#F0D788] font-semibold">{label}</p>
+                          <p>
+                            Lagna: {c.lagna.rasiName.split(' ')[0]} {c.lagna.degreeInRasi.toFixed(2)}° · Moon:{' '}
+                            {c.moonRasi.name.split(' ')[0]} {moonPlanet ? moonPlanet.degreeInRasi.toFixed(2) : '—'}°
+                          </p>
+                          <p>
+                            Star: {c.moonRasi.nakshatraName} P{c.moonRasi.pada} ({nak.gana}/{nak.yoni}/{nak.rajju})
+                          </p>
+                          <p>
+                            Active Dasa: {c.currentDasa.maha.lord} → {c.currentDasa.bhukti.lord}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Raw Couple Fingerprint JSON */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="font-mono text-[11px] uppercase tracking-wider text-slate-300">
+                    Raw Couple Fingerprint JSON (Sent to Gemini)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const payload = JSON.stringify(coupleFingerprint || result.coupleFingerprint || {}, null, 2);
+                      navigator.clipboard?.writeText(payload).catch(() => {});
+                      setCopiedJson(true);
+                      window.setTimeout(() => setCopiedJson(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 text-[11px] text-slate-200 hover:border-[#E5C158]/45 hover:text-[#F0D788]"
+                  >
+                    {copiedJson ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedJson ? 'Copied' : 'Copy JSON'}</span>
+                  </button>
+                </div>
+                <pre className="cosmic-scroll max-h-96 overflow-auto rounded-xl border border-white/10 bg-[#04060D] p-4 font-mono text-[11px] leading-relaxed text-emerald-200/90">
+                  {JSON.stringify(coupleFingerprint || result.coupleFingerprint || {}, null, 2)}
+                </pre>
+              </div>
+            </section>
+          )}
+
+          {effectiveResultTab === 'report' && (
+            <div className="space-y-6">
+              {/* Viewport-Fit Dual D1 & D9 Visual Charts right below Hero */}
+              <MarriageChartCompareBoard
+                brideName={marriageCallContext.brideName}
+                groomName={marriageCallContext.groomName}
+                brideChart={result.brideChart}
+                groomChart={result.groomChart}
+                harmony={result.d1d9Harmony}
+                language={activeProfile.language}
+              />
+
+              {/* A. 10-Pillar Visual Harmony Pulse Grid */}
+              <TenPillarVisualPulseGrid
+                pillars={result.aToZReport}
+                onSelectPillar={handleJumpToPillar}
+              />
+
+              {/* B. Dual Real-Life Overview Callouts: Positives & Honest Challenges */}
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                <section className="rounded-3xl border border-emerald-400/25 bg-[#061311]/75 p-5 backdrop-blur-xl sm:p-6">
+                  <p className="text-xs font-medium text-emerald-300">
+                    {activeProfile.language === 'ta' ? 'நல்லது என்ன நடக்கும்' : 'Real-Life Strengths'}
+                  </p>
+                  <h3 className="mt-1 font-serif text-xl sm:text-2xl font-semibold text-white">
+                    {activeProfile.language === 'ta' ? 'உறவின் பலங்கள்' : 'What Works Well Together'}
+                  </h3>
+                  <ul className="mt-4 space-y-2.5">
+                    {result.realLifePositives.map((item, idx) => (
+                      <li
+                        key={idx}
+                        className="rounded-xl border border-emerald-400/20 bg-emerald-500/[0.07] px-4 py-3 text-sm leading-relaxed text-emerald-50"
+                      >
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                <section
+                  className={`rounded-3xl border p-5 backdrop-blur-xl sm:p-6 ${
+                    isMarriageYes
+                      ? 'border-amber-400/25 bg-[#161209]/75'
+                      : 'border-rose-400/30 bg-[#18090D]/80'
+                  }`}
+                >
+                  <p className={`text-xs font-medium ${isMarriageYes ? 'text-amber-300' : 'text-rose-300'}`}>
+                    {activeProfile.language === 'ta'
+                      ? 'என்ன பிரச்சினை வரலாம்'
+                      : isMarriageYes
+                        ? 'Honest Everyday Friction'
+                        : 'Core Dealbreakers'}
+                  </p>
+                  <h3 className="mt-1 font-serif text-xl sm:text-2xl font-semibold text-white">
+                    {activeProfile.language === 'ta'
+                      ? isMarriageYes
+                        ? 'கவனிக்க வேண்டிய விஷயங்கள்'
+                        : 'தவிர்ப்பதற்கான முக்கிய காரணங்கள்'
+                      : isMarriageYes
+                        ? 'Reality Checks to Note'
+                        : 'Serious Real-Life Risks'}
+                  </h3>
+                  <ul className="mt-4 space-y-2.5">
+                    {result.realLifeNegatives.map((item, idx) => (
+                      <li
+                        key={idx}
+                        className={`rounded-xl border px-4 py-3 text-sm leading-relaxed ${
+                          isMarriageYes
+                            ? 'border-amber-400/20 bg-amber-500/[0.07] text-amber-50'
+                            : 'border-rose-400/20 bg-rose-500/[0.07] text-rose-50'
+                        }`}
+                      >
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              </div>
+
+              {/* C. High-Animation Liquid-Glass Bento Grid (Pillars 1–9) */}
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
+                  <div>
+                    <p className="text-xs font-medium text-[#E5C158]">
+                      Complete A-to-Z Marriage Report
+                    </p>
+                    <h3 className="mt-0.5 font-serif text-2xl sm:text-3xl font-semibold text-white">
+                      {activeProfile.language === 'ta'
+                        ? 'முக்கிய வாழ்க்கைப் பிரிவுகள்'
+                        : 'Detailed Life Pillars · Positives & Challenges'}
+                    </h3>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {result.aToZReport
+                    .filter((p) => p.number !== 10 && !p.id.toLowerCase().includes('evol'))
+                    .map((pillar, idx) => (
+                      <MarriageBentoPillarCard
+                        key={pillar.id}
+                        pillar={pillar}
+                        language={activeProfile.language}
+                        highlighted={highlightedPillar === pillar.id}
+                        index={idx}
+                      />
+                    ))}
+                </div>
+              </section>
+
+              {/* D. Animated Marriage Journey Milestone Track (Pillar #10) */}
+              <MarriageEvolutionTimeline
+                evolution={result.evolutionTimeline}
+                weddingWindow={result.d1d9Harmony.weddingWindow}
+                language={activeProfile.language}
+                highlighted={Boolean(highlightedPillar?.toLowerCase().includes('evol'))}
+              />
+
+              {/* E. Clear Final Takeaway + Optional Written AI Narrative */}
+              <section className="rounded-3xl border border-amber-300/20 bg-[#070B19]/80 p-5 backdrop-blur-xl sm:p-6 space-y-4">
+                <div>
+                  <p className="text-xs font-medium text-[#E5C158]">Clear Final Takeaway</p>
+                  <p
+                    className={`mt-1.5 text-lg font-medium leading-relaxed ${
+                      isMarriageYes ? 'text-emerald-200' : 'text-rose-200'
+                    }`}
+                  >
+                    {result.finalTakeaway}
+                  </p>
+                </div>
+
+                {narrative && (
+                  <div className="prose prose-invert prose-sm max-w-none border-t border-white/10 pt-5 text-slate-200">
+                    <ReactMarkdown>{narrative}</ReactMarkdown>
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
         </motion.div>
       )}
     </motion.div>

@@ -5,6 +5,12 @@ import { BirthProfile, JathagamChart, MultiDimensionalReport } from '../types/as
 import { buildChartSummaryForAI } from '../lib/vedicEngine';
 import { getPublicSingleRemedy } from '../lib/singleRemedy';
 import { RealLifeModulesPanel } from './RealLifeModulesPanel';
+import {
+  acquireScopedAbort,
+  cancelScopedRequest,
+  fetchPredictionsReport,
+  getCachedAiReport,
+} from '../services/geminiService';
 
 interface PredictionsViewProps {
   profile: BirthProfile;
@@ -26,6 +32,13 @@ export function PredictionsView({ profile, chart }: PredictionsViewProps) {
   const [selectedPillarId, setSelectedPillarId] = useState<string>('all');
 
   useEffect(() => {
+    cancelScopedRequest('predictions-report');
+    const memHit = getCachedAiReport<MultiDimensionalReport>(cacheKey);
+    if (memHit) {
+      setReport(memHit);
+      setError(null);
+      return;
+    }
     try {
       const saved = localStorage.getItem(cacheKey);
       setReport(saved ? (JSON.parse(saved) as MultiDimensionalReport) : null);
@@ -35,39 +48,39 @@ export function PredictionsView({ profile, chart }: PredictionsViewProps) {
     }
   }, [cacheKey]);
 
-  const generateReport = async () => {
+  useEffect(() => {
+    return () => cancelScopedRequest('predictions-report');
+  }, []);
+
+  const generateReport = async (forceRefresh = true) => {
+    const controller = acquireScopedAbort('predictions-report');
     setLoading(true);
     setError(null);
     try {
       const chartSummary = buildChartSummaryForAI(chart, profile.dob, profile.language);
-      const res = await fetch('/api/astro/predictions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          profile: {
-            name: profile.name,
-            gender: profile.gender,
-            dob: profile.dob,
-            tob: profile.timeUnknown ? 'Unknown (Prashna fallback)' : profile.tob,
-            placeName: profile.placeName,
-          },
-          chartSummary,
-          language: profile.language,
-        }),
+      const nextReport = await fetchPredictionsReport({
+        cacheKey,
+        forceRefresh,
+        profile: {
+          name: profile.name,
+          gender: profile.gender,
+          dob: profile.dob,
+          tob: profile.timeUnknown ? 'Unknown (Prashna fallback)' : profile.tob,
+          placeName: profile.placeName,
+        },
+        chartSummary,
+        language: profile.language,
+        signal: controller.signal,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Failed to generate predictions.');
-        return;
-      }
-      setReport(data.report);
+      setReport(nextReport);
       try {
-        localStorage.setItem(cacheKey, JSON.stringify(data.report));
+        localStorage.setItem(cacheKey, JSON.stringify(nextReport));
       } catch {
         // ignore quota errors
       }
-    } catch {
-      setError('Network error while connecting to AstroMind.');
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setError(err instanceof Error ? err.message : 'Failed to generate predictions.');
     } finally {
       setLoading(false);
     }
@@ -98,7 +111,7 @@ export function PredictionsView({ profile, chart }: PredictionsViewProps) {
           </div>
           <button
             type="button"
-            onClick={generateReport}
+            onClick={() => void generateReport(Boolean(report))}
             disabled={loading}
             className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-5 py-2.5 text-sm font-semibold text-[#05060F] transition hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
           >

@@ -11,6 +11,66 @@ interface PlaceAutocompleteProps {
   required?: boolean;
 }
 
+const CITY_CACHE_KEY = 'astromind_city_cache_v1';
+const CITY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CITY_CACHE_MAX = 80;
+
+interface CachedCityEntry {
+  results: PlaceResult[];
+  expiresAt: number;
+}
+
+const memoryCityCache = new Map<string, CachedCityEntry>();
+let localCacheLoaded = false;
+
+function hydrateCityCache() {
+  if (localCacheLoaded) return;
+  localCacheLoaded = true;
+  try {
+    const raw = localStorage.getItem(CITY_CACHE_KEY);
+    if (!raw) return;
+    const obj = JSON.parse(raw) as Record<string, CachedCityEntry>;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(obj)) {
+      if (v && Array.isArray(v.results) && v.expiresAt > now) {
+        memoryCityCache.set(k, v);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getCachedCities(key: string): PlaceResult[] | null {
+  hydrateCityCache();
+  const entry = memoryCityCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    memoryCityCache.delete(key);
+    return null;
+  }
+  return entry.results;
+}
+
+function setCachedCities(key: string, results: PlaceResult[]): void {
+  hydrateCityCache();
+  if (memoryCityCache.has(key)) memoryCityCache.delete(key);
+  if (memoryCityCache.size >= CITY_CACHE_MAX) {
+    const oldest = memoryCityCache.keys().next().value;
+    if (oldest !== undefined) memoryCityCache.delete(oldest);
+  }
+  memoryCityCache.set(key, { results, expiresAt: Date.now() + CITY_CACHE_TTL_MS });
+  try {
+    const serialized: Record<string, CachedCityEntry> = {};
+    for (const [k, v] of memoryCityCache.entries()) {
+      serialized[k] = v;
+    }
+    localStorage.setItem(CITY_CACHE_KEY, JSON.stringify(serialized));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export function PlaceAutocomplete({
   label = 'Place of Birth',
   placeholder = 'Search any city, town, or village worldwide...',
@@ -26,6 +86,7 @@ export function PlaceAutocomplete({
   const [error, setError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const skipNextSearch = useRef(false);
+  const searchAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (value?.displayName) {
@@ -37,11 +98,13 @@ export function PlaceAutocomplete({
   // Recompute UTC offset automatically when DOB changes (historical DST precision)
   useEffect(() => {
     if (!value || !dob) return;
-    let active = true;
-    fetch(`/api/timezone?lat=${value.lat}&lng=${value.lng}&date=${encodeURIComponent(dob)}`)
+    const controller = new AbortController();
+    fetch(`/api/timezone?lat=${value.lat}&lng=${value.lng}&date=${encodeURIComponent(dob)}`, {
+      signal: controller.signal,
+    })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!active || !data) return;
+        if (!data) return;
         if (
           data.utcOffsetMinutes !== value.utcOffsetMinutes ||
           data.utcOffsetLabel !== value.utcOffsetLabel
@@ -55,9 +118,7 @@ export function PlaceAutocomplete({
         }
       })
       .catch(() => undefined);
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [dob]);
 
   useEffect(() => {
@@ -71,45 +132,75 @@ export function PlaceAutocomplete({
   }, []);
 
   useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (skipNextSearch.current) {
       skipNextSearch.current = false;
       return;
     }
     const trimmed = query.trim();
     if (trimmed.length < 2) {
+      searchAbortRef.current?.abort();
       setResults([]);
       setError(null);
+      setLoading(false);
       return;
     }
 
-    const timer = setTimeout(async () => {
+    const cacheKey = `${trimmed.toLowerCase()}|${dob || ''}`;
+    const cached = getCachedCities(cacheKey);
+    if (cached) {
+      searchAbortRef.current?.abort();
+      setResults(cached);
+      setError(null);
+      setLoading(false);
+      setOpen(true);
+      return;
+    }
+
+    const timer = window.setTimeout(async () => {
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+
       setLoading(true);
       setError(null);
       try {
         const res = await fetch(
-          `/api/geocode?q=${encodeURIComponent(trimmed)}${dob ? `&date=${encodeURIComponent(dob)}` : ''}`
+          `/api/geocode?q=${encodeURIComponent(trimmed)}${dob ? `&date=${encodeURIComponent(dob)}` : ''}`,
+          { signal: controller.signal }
         );
         const data = await res.json();
         if (!res.ok) {
           setError(data.error || 'Could not load locations.');
           setResults([]);
         } else {
-          setResults(data.results || []);
+          const list = Array.isArray(data.results) ? (data.results as PlaceResult[]) : [];
+          if (list.length > 0) setCachedCities(cacheKey, list);
+          setResults(list);
           setOpen(true);
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         setError('Network error while searching locations.');
         setResults([]);
       } finally {
-        setLoading(false);
+        if (searchAbortRef.current === controller) {
+          setLoading(false);
+        }
       }
-    }, 320);
+    }, 350);
 
-    return () => clearTimeout(timer);
+    return () => window.clearTimeout(timer);
   }, [query, dob]);
 
   const handleChoose = (place: PlaceResult) => {
     skipNextSearch.current = true;
+    searchAbortRef.current?.abort();
     setQuery(place.displayName);
     setOpen(false);
     setResults([]);

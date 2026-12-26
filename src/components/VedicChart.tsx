@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ChartStyle, JathagamChart, Language, PlanetId, VargaType } from '../types/astro';
 import { NORTH_INDIAN_HOUSE_CENTERS, PLANET_META, RASIS } from '../lib/constants';
 
@@ -34,7 +34,7 @@ function getAspectTargets(planet: PlanetId, fromIndex: number): number[] {
   return offsets.map((off) => (fromIndex + off - 1) % 12);
 }
 
-export function VedicChart({
+export const VedicChart = memo(function VedicChart({
   chart,
   type,
   style,
@@ -455,4 +455,4 @@ export function VedicChart({
       </div>
     </div>
   );
-}
+});

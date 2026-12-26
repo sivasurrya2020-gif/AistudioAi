@@ -567,7 +567,32 @@ function detectYogas(planets: PlanetPosition[], lagnaRasi: number): JathagamChar
   return yogas;
 }
 
+const jathagamCache = new Map<string, JathagamChart>();
+const JATHAGAM_CACHE_MAX = 60;
+
+function makeJathagamCacheKey(profile: BirthProfile): string {
+  const timeBucket = profile.timeUnknown ? new Date().toISOString().slice(0, 16) : profile.tob;
+  return [
+    profile.dob,
+    timeBucket,
+    Number(profile.lat).toFixed(4),
+    Number(profile.lng).toFixed(4),
+    profile.timezone || '',
+    String(profile.utcOffsetMinutes ?? ''),
+    profile.ayanamsa || 'lahiri',
+    profile.timeUnknown ? 'unk' : 'known',
+  ].join('|');
+}
+
 export function calculateJathagam(profile: BirthProfile): JathagamChart {
+  const cacheKey = makeJathagamCacheKey(profile);
+  const cached = jathagamCache.get(cacheKey);
+  if (cached) {
+    jathagamCache.delete(cacheKey);
+    jathagamCache.set(cacheKey, cached);
+    return cached;
+  }
+
   const { date: birthUtc, isPrashna } = parseBirthUtcDate(profile);
   const ayanamsa = getLahiriAyanamsa(birthUtc);
   const oneHourLater = new Date(birthUtc.getTime() + 3600_000);
@@ -769,7 +794,7 @@ export function calculateJathagam(profile: BirthProfile): JathagamChart {
     manglikStatus
   );
 
-  return {
+  const result: JathagamChart = {
     profileId: profile.id,
     calculatedAtUtc: birthUtc.toISOString(),
     ayanamsaName:
@@ -825,6 +850,13 @@ export function calculateJathagam(profile: BirthProfile): JathagamChart {
     papasamyamScore,
     sarpaDosham,
   };
+
+  if (jathagamCache.size >= JATHAGAM_CACHE_MAX) {
+    const oldest = jathagamCache.keys().next().value;
+    if (oldest !== undefined) jathagamCache.delete(oldest);
+  }
+  jathagamCache.set(cacheKey, result);
+  return result;
 }
 
 // Compact structured chart snapshot sent as ground truth context to Gemini API

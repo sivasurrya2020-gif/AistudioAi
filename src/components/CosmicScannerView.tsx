@@ -1,15 +1,16 @@
-import { useRef, useState } from 'react';
+import { DragEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
+  AlertTriangle,
   Camera,
   CheckCircle2,
   Compass,
   Hand,
   Home,
   Loader2,
+  RotateCcw,
   ScanLine,
   Upload,
-  AlertTriangle,
 } from 'lucide-react';
 import {
   BirthProfile,
@@ -21,53 +22,32 @@ import {
 } from '../types/astro';
 import { PLANET_META, RASIS } from '../lib/constants';
 import { buildChartSummaryForAI } from '../lib/vedicEngine';
+import {
+  acquireScopedAbort,
+  cancelScopedRequest,
+  formatBytes,
+  prepareImageForVision,
+  PreparedVisionImage,
+  scanJathagamImage,
+  scanPalmImage,
+  scanVastuImage,
+} from '../services/geminiService';
 
 type ScannerMode = 'jathagam' | 'palm' | 'vastu';
+type ScanStage = 'idle' | 'compressing' | 'uploading' | 'analyzing';
 
 interface CosmicScannerViewProps {
   profile: BirthProfile;
   chart: JathagamChart;
 }
 
-// Client-side resize/compress so phone camera photos upload fast & stay well below payload limits
-async function compressImageFile(file: File): Promise<{ dataUrl: string; mimeType: string }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read the selected image file.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image format. Please choose JPG, PNG, or WebP.'));
-      img.onload = () => {
-        const maxDim = 1280;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve({ dataUrl: String(reader.result), mimeType: file.type || 'image/jpeg' });
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
-        resolve({ dataUrl, mimeType: 'image/jpeg' });
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
-}
+const SCANNER_ABORT_SCOPE = 'cosmic-scanner';
 
 // Compact digital South Indian 4x4 grid reconstructed strictly from Vision placements
 function DigitizedSouthIndianGrid({ data }: { data: DigitizedChartResult }) {
   const byRasi = new Map<number, { planet: PlanetId; rawLabel: string; isRetrograde?: boolean }[]>();
   for (let i = 0; i < 12; i++) byRasi.set(i, []);
-  for (const p of data.planetPlacements) {
+  for (const p of data.planetPlacements || []) {
     if (p.rasiIndex >= 0 && p.rasiIndex <= 11) {
       byRasi.get(p.rasiIndex)!.push(p);
     }
@@ -81,8 +61,8 @@ function DigitizedSouthIndianGrid({ data }: { data: DigitizedChartResult }) {
   ];
 
   return (
-    <div className="mx-auto w-full max-w-[440px] rounded-2xl border border-[#E5C158]/30 bg-[#06091A]/95 p-3">
-      <div className="grid grid-cols-4 gap-1 aspect-square">
+    <div className="mx-auto w-full max-w-[420px] rounded-2xl border border-[#E5C158]/30 bg-[#06091A]/95 p-3">
+      <div className="grid aspect-square grid-cols-4 gap-1">
         {grid.flatMap((row, rIdx) =>
           row.map((rasiIdx, cIdx) => {
             if (rIdx === 1 && cIdx === 1) {
@@ -151,115 +131,160 @@ function DigitizedSouthIndianGrid({ data }: { data: DigitizedChartResult }) {
 export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
   const [mode, setMode] = useState<ScannerMode>('jathagam');
   const [facing, setFacing] = useState<'North' | 'South' | 'East' | 'West'>('East');
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [mimeType, setMimeType] = useState<string>('image/jpeg');
-  const [loading, setLoading] = useState(false);
+  const [prepared, setPrepared] = useState<PreparedVisionImage | null>(null);
+  const [stage, setStage] = useState<ScanStage>('idle');
+  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [jathagamResult, setJathagamResult] = useState<DigitizedChartResult | null>(null);
   const [palmResult, setPalmResult] = useState<PalmAnalysisResult | null>(null);
   const [vastuResult, setVastuResult] = useState<VastuAnalysisResult | null>(null);
+
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+
+  const chartSummary = useMemo(
+    () => buildChartSummaryForAI(chart, profile.dob, profile.language),
+    [chart, profile.dob, profile.language]
+  );
+
+  const weakPlanets = useMemo(
+    () =>
+      [...chart.shadbala]
+        .sort((a, b) => a.scorePercent - b.scorePercent)
+        .slice(0, 3)
+        .map((s) => ({ planet: s.planet, scorePercent: s.scorePercent, tier: s.tier })),
+    [chart.shadbala]
+  );
+
+  useEffect(() => {
+    return () => {
+      cancelScopedRequest(SCANNER_ABORT_SCOPE);
+    };
+  }, []);
+
+  const clearInputs = () => {
+    setPrepared(null);
+    setError(null);
+    setStage('idle');
+    if (fileRef.current) fileRef.current.value = '';
+    if (cameraRef.current) cameraRef.current.value = '';
+  };
 
   const handleFileChange = async (file?: File | null) => {
     if (!file) return;
     setError(null);
+    setStage('compressing');
     try {
-      const compressed = await compressImageFile(file);
-      setPreviewUrl(compressed.dataUrl);
-      setMimeType(compressed.mimeType);
+      const normalized = await prepareImageForVision(file, 1280, 0.82);
+      setPrepared(normalized);
+      setStage('idle');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to load image.');
+      setPrepared(null);
+      setStage('idle');
+      setError(e instanceof Error ? e.message : 'Could not load this image. Please try JPG, PNG, or WebP.');
     }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) void handleFileChange(file);
   };
 
   const resetMode = (next: ScannerMode) => {
+    cancelScopedRequest(SCANNER_ABORT_SCOPE);
     setMode(next);
-    setError(null);
-    setPreviewUrl(null);
-    if (fileRef.current) fileRef.current.value = '';
+    clearInputs();
   };
 
   const handleAnalyze = async () => {
-    if (!previewUrl) {
-      setError('Please upload a clear photo first.');
+    if (!prepared) {
+      setError('Please upload or capture a clear photo first.');
       return;
     }
-    setLoading(true);
+
+    const controller = acquireScopedAbort(SCANNER_ABORT_SCOPE);
     setError(null);
+    setStage('uploading');
 
     try {
-      const chartSummary = buildChartSummaryForAI(chart);
-      const weakPlanets = [...chart.shadbala]
-        .sort((a, b) => a.scorePercent - b.scorePercent)
-        .slice(0, 3)
-        .map((s) => ({ planet: s.planet, scorePercent: s.scorePercent, tier: s.tier }));
+      // Transition quickly to 'analyzing' once request dispatches
+      const stageTimer = window.setTimeout(() => {
+        setStage((prev) => (prev === 'uploading' ? 'analyzing' : prev));
+      }, 350);
 
-      const endpoint =
-        mode === 'jathagam'
-          ? '/api/vision/digitize-jathagam'
-          : mode === 'palm'
-            ? '/api/vision/palm-crosscheck'
-            : '/api/vision/vastu';
-
-      const payload =
-        mode === 'jathagam'
-          ? { imageBase64: previewUrl, mimeType, language: profile.language }
-          : mode === 'palm'
-            ? {
-                imageBase64: previewUrl,
-                mimeType,
-                language: profile.language,
-                profile: { name: profile.name, dob: profile.dob, placeName: profile.placeName },
-                chartSummary,
-              }
-            : {
-                imageBase64: previewUrl,
-                mimeType,
-                facingDirection: facing,
-                weakPlanets,
-                chartSummary,
-                language: profile.language,
-              };
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Vision analysis could not be completed.');
-        return;
+      try {
+        if (mode === 'jathagam') {
+          const result = await scanJathagamImage({
+            image: prepared,
+            language: profile.language,
+            signal: controller.signal,
+          });
+          setJathagamResult(result);
+        } else if (mode === 'palm') {
+          const result = await scanPalmImage({
+            image: prepared,
+            language: profile.language,
+            profile: { name: profile.name, dob: profile.dob, placeName: profile.placeName },
+            chartSummary,
+            signal: controller.signal,
+          });
+          setPalmResult(result);
+        } else {
+          const result = await scanVastuImage({
+            image: prepared,
+            facingDirection: facing,
+            weakPlanets,
+            chartSummary,
+            language: profile.language,
+            signal: controller.signal,
+          });
+          setVastuResult(result);
+        }
+      } finally {
+        window.clearTimeout(stageTimer);
       }
-
-      if (mode === 'jathagam') setJathagamResult(data.result as DigitizedChartResult);
-      else if (mode === 'palm') setPalmResult(data.result as PalmAnalysisResult);
-      else setVastuResult(data.result as VastuAnalysisResult);
-    } catch {
-      setError('Network error while contacting Cosmic Scanner.');
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'This photo could not be scanned cleanly. Please try a brighter, sharper photo.'
+      );
     } finally {
-      setLoading(false);
+      setStage('idle');
     }
   };
+
+  const loading = stage !== 'idle';
+  const stageLabel =
+    stage === 'compressing'
+      ? 'Optimizing photo size...'
+      : stage === 'uploading'
+        ? 'Sending crisp photo securely...'
+        : stage === 'analyzing'
+          ? 'Scanning details & preparing reading...'
+          : 'Run Vision Analysis';
 
   const modeMeta = {
     jathagam: {
       title: 'Old Jathagam Photo Digitizer',
-      subtitle: 'Upload a handwritten or printed South/North Indian chart photo to reconstruct a clean digital chart and receive full insights.',
-      hint: 'Ensure all 12 boxes and planet abbreviations (Tamil or English) are clearly lit and straight.',
+      subtitle: 'Upload or photograph a handwritten or printed South/North Indian chart to reconstruct the 12 boxes and receive a simple real-life reading.',
+      hint: 'Hold the camera flat above all 12 boxes in even daylight so Tamil or English symbols stay crisp.',
       icon: ScanLine,
     },
     palm: {
       title: 'Palmistry + Jathagam Cross-Check',
-      subtitle: 'Upload a crisp photo of your open palm to compare major lines & mounts directly against your calculated natal chart & Dasa.',
-      hint: 'Photograph your palm in soft natural light with fingers relaxed and lines in sharp focus.',
+      subtitle: 'Upload a clear photo of your open palm to cross-check key lines against your pre-calculated birth profile for a dual-confirmation real-life report.',
+      hint: 'Use soft daylight with fingers relaxed and lines facing the lens straight on.',
       icon: Hand,
     },
     vastu: {
       title: 'Vastu Room & Floor Plan Analyzer',
-      subtitle: 'Upload a room photo or floor plan with entrance direction to align spaces with your weakest natal planets without demolition.',
-      hint: 'Choose your main entrance/room facing direction below before running the Astro-Vastu scan.',
+      subtitle: 'Combine a room photo or floor plan with its facing direction for practical, zero-demolition placement advice.',
+      hint: 'Select your entrance or room facing direction below before scanning.',
       icon: Home,
     },
   }[mode];
@@ -276,7 +301,7 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <p className="font-mono text-[11px] tracking-wide text-[#E5C158]">
-              Multimodal Vision Lab · Gemini Vision
+              Multimodal Vision Lab
             </p>
             <h1 className="mt-1 font-serif text-3xl sm:text-4xl font-semibold text-white">
               Cosmic Scanner
@@ -314,39 +339,99 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
           </div>
         </div>
 
-        {/* Upload Dropzone & Controls */}
+        {/* Hidden file + mobile camera inputs */}
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          className="sr-only"
+          onChange={(e) => void handleFileChange(e.target.files?.[0])}
+        />
+        <input
+          ref={cameraRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="sr-only"
+          onChange={(e) => void handleFileChange(e.target.files?.[0])}
+        />
+
+        {/* Drag-and-Drop Zone + Controls */}
         <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-7">
-            <label
-              className="group relative flex min-h-[250px] cursor-pointer flex-col items-center justify-center overflow-hidden rounded-2xl border border-dashed border-[#E5C158]/35 bg-white/[0.02] p-6 text-center transition hover:border-[#E5C158]/70 hover:bg-white/[0.04]"
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={handleDrop}
+              onClick={() => {
+                if (!loading) fileRef.current?.click();
+              }}
+              className={`group relative flex min-h-[260px] cursor-pointer flex-col items-center justify-center overflow-hidden rounded-2xl border border-dashed p-5 text-center transition ${
+                dragging
+                  ? 'border-[#E5C158] bg-[#E5C158]/10'
+                  : 'border-[#E5C158]/35 bg-white/[0.02] hover:border-[#E5C158]/70 hover:bg-white/[0.04]'
+              }`}
             >
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                className="sr-only"
-                onChange={(e) => handleFileChange(e.target.files?.[0])}
-              />
-              {previewUrl ? (
-                <img
-                  src={previewUrl}
-                  alt="Uploaded scan preview"
-                  className="max-h-[300px] w-auto rounded-xl object-contain"
-                />
+              {prepared ? (
+                <div className="flex w-full flex-col items-center gap-3">
+                  <img
+                    src={prepared.previewDataUrl}
+                    alt="Uploaded scan preview"
+                    className="max-h-[270px] w-auto rounded-xl border border-white/10 object-contain shadow-xl"
+                  />
+                  <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-[10px]">
+                    <span className="rounded-lg border border-emerald-400/35 bg-emerald-500/12 px-2.5 py-1 text-emerald-200">
+                      {formatBytes(prepared.originalBytes)} → {formatBytes(prepared.compressedBytes)}
+                    </span>
+                    <span className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-slate-300">
+                      {prepared.width}×{prepared.height} · JPEG
+                    </span>
+                  </div>
+                </div>
               ) : (
                 <>
                   <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[#E5C158]/30 bg-[#E5C158]/10 text-[#E5C158]">
-                    <Camera className="h-6 w-6" />
+                    {stage === 'compressing' ? (
+                      <Loader2 className="h-6 w-6 animate-spin" />
+                    ) : (
+                      <Upload className="h-6 w-6" />
+                    )}
                   </div>
                   <p className="mt-4 text-sm font-medium text-white">
-                    Click to upload photo (JPG, PNG, WebP)
+                    {dragging
+                      ? 'Drop your photo here'
+                      : 'Drag & drop or tap to upload a photo'}
                   </p>
                   <p className="mt-1 max-w-md text-xs text-slate-400">
                     {modeMeta.hint}
                   </p>
+                  <div
+                    className="mt-4 flex flex-wrap items-center justify-center gap-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => fileRef.current?.click()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] px-4 text-xs font-medium text-white transition hover:border-[#E5C158]/50 hover:text-[#F0D788]"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      Browse Files
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => cameraRef.current?.click()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E5C158]/40 bg-[#E5C158]/12 px-4 text-xs font-medium text-[#F9E8B0] transition hover:bg-[#E5C158]/20"
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      Use Camera
+                    </button>
+                  </div>
                 </>
               )}
-            </label>
+            </div>
           </div>
 
           <div className="flex flex-col justify-between space-y-5 rounded-2xl border border-white/[0.08] bg-white/[0.02] p-5 lg:col-span-5">
@@ -356,7 +441,7 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
                   {modeMeta.title}
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                  Images are resized automatically in your browser for fast, crisp recognition and analyzed securely on the server.
+                  Large phone photos (10MB+) are resized automatically to crisp 1280px JPEG inside your browser for instant, reliable scanning.
                 </p>
               </div>
 
@@ -372,7 +457,7 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
                         key={dir}
                         type="button"
                         onClick={() => setFacing(dir)}
-                        className={`rounded-lg border py-2 text-xs font-medium transition ${
+                        className={`min-h-[40px] rounded-lg border py-2 text-xs font-medium transition ${
                           facing === dir
                             ? 'border-[#E5C158] bg-[#E5C158]/15 text-[#F9E8B0]'
                             : 'border-white/10 bg-[#080C1D]/80 text-slate-300 hover:border-white/25'
@@ -387,27 +472,56 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
 
               {mode !== 'jathagam' && (
                 <div className="rounded-xl border border-white/[0.06] bg-[#080C1D]/70 p-3 text-[11px] text-slate-300">
-                  Cross-referencing live with <span className="text-[#F0D788] font-medium">{profile.name}</span> ·{' '}
-                  {chart.lagna.rasiName.split(' ')[0]} Lagna · {chart.currentDasa.maha.lord}–{chart.currentDasa.bhukti.lord} Dasa
+                  Cross-checking privately against{' '}
+                  <span className="font-medium text-[#F0D788]">{profile.name}</span>&apos;s pre-cached birth profile.
+                </div>
+              )}
+
+              {loading && (
+                <div className="space-y-2 rounded-xl border border-[#E5C158]/25 bg-[#E5C158]/[0.06] p-3">
+                  <div className="flex items-center gap-2 text-xs font-medium text-[#F9E8B0]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>{stageLabel}</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                    <motion.div
+                      className="h-full rounded-full bg-gradient-to-r from-[#E5C158] to-emerald-300"
+                      initial={{ width: '15%' }}
+                      animate={{
+                        width: stage === 'compressing' ? '30%' : stage === 'uploading' ? '60%' : '88%',
+                      }}
+                      transition={{ duration: 0.6 }}
+                    />
+                  </div>
                 </div>
               )}
             </div>
 
             <div className="space-y-3">
               {error && (
-                <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200">
-                  {error}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                  <span>{error}</span>
+                  {prepared && (
+                    <button
+                      type="button"
+                      onClick={() => void handleAnalyze()}
+                      disabled={loading}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-300/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500/30"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Retry
+                    </button>
+                  )}
+                </div>
               )}
+
               <div className="flex gap-2">
-                {previewUrl && (
+                {prepared && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setPreviewUrl(null);
-                      if (fileRef.current) fileRef.current.value = '';
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 px-3.5 py-2.5 text-xs text-slate-300 hover:text-white"
+                    onClick={clearInputs}
+                    disabled={loading}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/15 px-3.5 py-2.5 text-xs text-slate-300 hover:text-white disabled:opacity-50"
                   >
                     <Upload className="h-3.5 w-3.5" />
                     Replace
@@ -415,12 +529,12 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
                 )}
                 <button
                   type="button"
-                  onClick={handleAnalyze}
-                  disabled={loading || !previewUrl}
-                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-5 py-2.5 text-sm font-semibold text-[#05060F] transition hover:brightness-110 disabled:opacity-50"
+                  onClick={() => void handleAnalyze()}
+                  disabled={loading || !prepared}
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-5 py-2.5 text-sm font-semibold text-[#05060F] transition hover:brightness-110 disabled:opacity-50"
                 >
                   {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ScanLine className="h-4 w-4" />}
-                  <span>{loading ? 'Analyzing Image...' : 'Run Vision Analysis'}</span>
+                  <span>{loading ? 'Scanning...' : 'Run Vision Analysis'}</span>
                 </button>
               </div>
             </div>
@@ -441,7 +555,7 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
               </p>
             </div>
             <span className="font-mono text-xs text-[#E5C158]">
-              {jathagamResult.planetPlacements.length} Planets Mapped
+              {(jathagamResult.planetPlacements || []).length} Placements Mapped
             </span>
           </div>
 
@@ -452,20 +566,20 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
             <div className="space-y-4 lg:col-span-7">
               <p className="text-sm leading-relaxed text-slate-200">{jathagamResult.summary}</p>
               <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
-                <p className="text-xs font-semibold text-[#F0D788]">Key Observations</p>
+                <p className="text-xs font-semibold text-[#F0D788]">Key Real-Life Observations</p>
                 <ul className="mt-2 space-y-1.5 text-xs text-slate-300">
-                  {jathagamResult.keyObservations.map((obs, i) => (
+                  {(jathagamResult.keyObservations || []).map((obs, i) => (
                     <li key={i}>• {obs}</li>
                   ))}
                 </ul>
               </div>
               <p className="text-xs text-slate-300">
-                <span className="font-semibold text-white">Dasa Note:</span> {jathagamResult.dasaNote}
+                <span className="font-semibold text-white">Timing Note:</span> {jathagamResult.dasaNote}
               </p>
               <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/[0.06] p-4">
-                <p className="text-xs font-semibold text-emerald-300">Suggested Remedies</p>
+                <p className="text-xs font-semibold text-emerald-300">Quiet Daily Guidance</p>
                 <ul className="mt-2 space-y-1 text-xs text-slate-200">
-                  {jathagamResult.remedies.map((r, i) => (
+                  {(jathagamResult.remedies || []).map((r, i) => (
                     <li key={i}>• {r}</li>
                   ))}
                 </ul>
@@ -484,7 +598,7 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
       {/* Palmistry Dual-Confirmation Result */}
       {mode === 'palm' && palmResult && (
         <section className="glass-panel rounded-2xl p-5 sm:p-7 space-y-6">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b border-white/[0.08] pb-5">
+          <div className="flex flex-col gap-4 border-b border-white/[0.08] pb-5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="font-mono text-[11px] text-[#E5C158]">
                 Dual-Confirmation Report · {palmResult.dominantHandDetected} · {palmResult.palmShape}
@@ -497,38 +611,23 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
               <div className="font-mono text-2xl font-semibold tabular-nums text-emerald-300">
                 {palmResult.dualConfirmationScore}%
               </div>
-              <div className="text-[10px] text-slate-300">Chart Alignment</div>
+              <div className="text-[10px] text-slate-300">Profile Alignment</div>
             </div>
           </div>
 
           <p className="text-sm leading-relaxed text-slate-200">{palmResult.dualConfirmationSummary}</p>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {palmResult.majorLines.map((line) => (
+            {(palmResult.majorLines || []).map((line) => (
               <div key={line.name} className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
                 <div className="flex items-center justify-between">
                   <h3 className="font-serif text-lg font-semibold text-white">{line.name}</h3>
                   <span className="font-mono text-[11px] text-[#E5C158]">{line.strength}</span>
                 </div>
-                <p className="mt-2 text-xs text-slate-300 leading-relaxed">{line.reading}</p>
+                <p className="mt-2 text-xs leading-relaxed text-slate-300">{line.reading}</p>
                 <p className="mt-2.5 border-t border-white/[0.06] pt-2 text-[11px] text-emerald-200/90">
-                  Jathagam Match: {line.chartCorrelation}
+                  Cross-Check: {line.chartCorrelation}
                 </p>
-              </div>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {palmResult.mounts.map((m) => (
-              <div key={m.mount} className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-white">{m.mount}</span>
-                  <span className="font-mono text-[10px]" style={{ color: PLANET_META[m.linkedPlanet]?.color }}>
-                    {m.linkedPlanet}
-                  </span>
-                </div>
-                <p className="mt-1 text-[10px] text-[#E5C158]">{m.prominence}</p>
-                <p className="mt-1.5 text-[11px] text-slate-300">{m.insight}</p>
               </div>
             ))}
           </div>
@@ -537,7 +636,7 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
             <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
               <p className="text-xs font-semibold text-[#F0D788]">Timing Insights</p>
               <ul className="mt-2 space-y-1.5 text-xs text-slate-300">
-                {palmResult.timingInsights.map((t, i) => (
+                {(palmResult.timingInsights || []).map((t, i) => (
                   <li key={i}>• {t}</li>
                 ))}
               </ul>
@@ -545,7 +644,7 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
             <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/[0.05] p-4">
               <p className="text-xs font-semibold text-emerald-300">Practical Guidance</p>
               <ul className="mt-2 space-y-1.5 text-xs text-slate-200">
-                {palmResult.guidance.map((g, i) => (
+                {(palmResult.guidance || []).map((g, i) => (
                   <li key={i}>• {g}</li>
                 ))}
               </ul>
@@ -557,10 +656,10 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
       {/* Vastu Analysis Result */}
       {mode === 'vastu' && vastuResult && (
         <section className="glass-panel rounded-2xl p-5 sm:p-7 space-y-6">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b border-white/[0.08] pb-5">
+          <div className="flex flex-col gap-4 border-b border-white/[0.08] pb-5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="font-mono text-[11px] text-[#E5C158]">
-                Astro-Vastu Report · {vastuResult.facingDirection}-Facing Space
+                Space Harmony Report · {vastuResult.facingDirection}-Facing
               </p>
               <h2 className="mt-1 font-serif text-2xl sm:text-3xl font-semibold text-white">
                 {vastuResult.headline}
@@ -570,27 +669,32 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
               <div className="font-mono text-2xl font-semibold tabular-nums text-[#F0D788]">
                 {vastuResult.overallAlignmentScore}%
               </div>
-              <div className="text-[10px] text-slate-300">Vastu Harmony</div>
+              <div className="text-[10px] text-slate-300">Space Harmony</div>
             </div>
           </div>
 
           <p className="text-sm leading-relaxed text-slate-200">{vastuResult.roomSummary}</p>
-          <p className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 text-xs text-slate-200">
-            <span className="font-semibold text-[#F0D788]">Weak Planet Alignment:</span> {vastuResult.weakPlanetSupport}
-          </p>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {vastuResult.zoneFindings.map((z, idx) => (
+            {(vastuResult.zoneFindings || []).map((z, idx) => (
               <div key={idx} className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-serif text-lg font-semibold text-white">{z.zone}</span>
-                  <span className={`text-[11px] font-medium ${z.status === 'Aligned' ? 'text-emerald-300' : z.status === 'Needs Correction' ? 'text-amber-300' : 'text-slate-300'}`}>
-                    {z.status} · {z.linkedPlanet}
+                  <span
+                    className={`text-[11px] font-medium ${
+                      z.status === 'Aligned'
+                        ? 'text-emerald-300'
+                        : z.status === 'Needs Correction'
+                          ? 'text-amber-300'
+                          : 'text-slate-300'
+                    }`}
+                  >
+                    {z.status}
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs text-slate-300">{z.observation}</p>
                 <p className="mt-2 border-t border-white/[0.06] pt-2 text-[11px] text-[#F0D788]">
-                  Fix: {z.remedy}
+                  Placement Tip: {z.remedy}
                 </p>
               </div>
             ))}
@@ -600,10 +704,10 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
             <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/[0.06] p-4">
               <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                Zero-Demolition Remedies
+                Zero-Demolition Placement Advice
               </p>
               <ul className="mt-2 space-y-1.5 text-xs text-slate-200">
-                {vastuResult.zeroDemolitionRemedies.map((r, i) => (
+                {(vastuResult.zeroDemolitionRemedies || []).map((r, i) => (
                   <li key={i}>• {r}</li>
                 ))}
               </ul>
@@ -611,7 +715,7 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
             <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
               <p className="text-xs font-semibold text-[#F0D788]">Colors & Elements</p>
               <ul className="mt-2 space-y-1.5 text-xs text-slate-300">
-                {vastuResult.colorAndElementTips.map((c, i) => (
+                {(vastuResult.colorAndElementTips || []).map((c, i) => (
                   <li key={i}>• {c}</li>
                 ))}
               </ul>

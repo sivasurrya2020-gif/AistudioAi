@@ -430,6 +430,32 @@ export interface D1D9HarmonySummary {
   weddingWindow: string;
 }
 
+export interface GranularScoreBreakdown {
+  kattaTotal: number; // 0..60
+  h7HarmonyPts: number; // 0..15
+  h8LongevityPts: number; // 0..12
+  h2h12Pts: number; // 0..12
+  doshaSamyamPts: number; // 0..13
+  dasaSyncPts: number; // 0..8
+  poruthamTotal: number; // 0..25
+  poruthamWeights: {
+    key: string;
+    name: string;
+    earned: number;
+    max: number;
+    passed: boolean;
+    note: string;
+  }[];
+  tharaTotal: number; // 0..15
+  tharaBrideToGroomPts: number; // 0..7.5
+  tharaGroomToBridePts: number; // 0..7.5
+  brideMaleficIndex: number;
+  groomMaleficIndex: number;
+  doshaDeltaPct: number;
+  finalRawSum: number;
+  severeDealbreakerReason: string | null;
+}
+
 export interface CompatibilityResult {
   overallScore: number; // 0..100
   verdict: 'YES' | 'NO';
@@ -448,6 +474,8 @@ export interface CompatibilityResult {
   };
   d1d9Harmony: D1D9HarmonySummary;
   aToZReport: MarriagePillarItem[];
+  granularBreakdown: GranularScoreBreakdown;
+  coupleFingerprint?: Record<string, unknown>;
   realLifePositives: string[];
   realLifeNegatives: string[];
   realLifeReasons: string[];
@@ -524,6 +552,7 @@ export interface MarriageCallContext {
   realLifeNegatives: string[];
   realLifeReasons: string[];
   finalTakeaway: string;
+  coupleFingerprint?: Record<string, unknown>;
   hiddenAuditSummary: {
     kattaScorePct: number;
     tenPoruthamCount: number;

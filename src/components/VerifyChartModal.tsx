@@ -1,8 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Check, Loader2, ShieldCheck, X } from 'lucide-react';
 import { BirthProfile, JathagamChart, PastVerificationReport } from '../types/astro';
 import { buildChartSummaryForAI } from '../lib/vedicEngine';
+import {
+  acquireScopedAbort,
+  cancelScopedRequest,
+  fetchPastVerification,
+} from '../services/geminiService';
 
 interface VerifyChartModalProps {
   profile: BirthProfile;
@@ -16,15 +21,18 @@ export function VerifyChartModal({ profile, chart, onClose }: VerifyChartModalPr
   const [error, setError] = useState<string | null>(null);
   const [votes, setVotes] = useState<Record<number, 'yes' | 'no'>>({});
 
+  useEffect(() => {
+    return () => cancelScopedRequest('verify-past');
+  }, []);
+
   const runVerification = async () => {
+    const controller = acquireScopedAbort('verify-past');
     setLoading(true);
     setError(null);
     setVotes({});
     try {
-      const res = await fetch('/api/astro/verify-past', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const nextReport = await fetchPastVerification(
+        {
           profile: {
             name: profile.name,
             gender: profile.gender,
@@ -34,16 +42,13 @@ export function VerifyChartModal({ profile, chart, onClose }: VerifyChartModalPr
           },
           chartSummary: buildChartSummaryForAI(chart),
           language: profile.language,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Verification failed.');
-        return;
-      }
-      setReport(data.report);
-    } catch {
-      setError('Network error while checking past turning points.');
+        },
+        controller.signal
+      );
+      setReport(nextReport);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setError(err instanceof Error ? err.message : 'Network error while checking past turning points.');
     } finally {
       setLoading(false);
     }

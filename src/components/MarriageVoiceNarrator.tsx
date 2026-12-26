@@ -7,6 +7,7 @@ interface MarriageVoiceNarratorProps {
   language: Language;
   context: MarriageCallContext;
   onAskOnLiveCall: () => void;
+  compact?: boolean;
 }
 
 const AUTO_SPEAK_KEY = 'astromind_marriage_autospeak_v1';
@@ -30,10 +31,12 @@ export function MarriageVoiceNarrator({
   language,
   context,
   onAskOnLiveCall,
+  compact = false,
 }: MarriageVoiceNarratorProps) {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'speaking' | 'paused' | 'error'>('idle');
   const [transcript, setTranscript] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [autoSpeak, setAutoSpeak] = useState<boolean>(() => {
     try {
       return localStorage.getItem(AUTO_SPEAK_KEY) === 'true';
@@ -81,9 +84,16 @@ export function MarriageVoiceNarrator({
     return () => cleanupAudio();
   }, [cleanupAudio]);
 
+  useEffect(() => {
+    if (status !== 'speaking') return;
+    const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [status]);
+
   const stopNarration = useCallback(() => {
     cleanupAudio();
     setStatus('idle');
+    setElapsedSec(0);
   }, [cleanupAudio]);
 
   const togglePauseResume = useCallback(() => {
@@ -130,6 +140,7 @@ export function MarriageVoiceNarrator({
     cleanupAudio();
     setErrorMsg(null);
     setTranscript('');
+    setElapsedSec(0);
     setStatus('connecting');
     turnCompletedRef.current = false;
 
@@ -204,12 +215,12 @@ export function MarriageVoiceNarrator({
     }
   }, [cleanupAudio, context, language]);
 
-  // Reset and optionally auto-speak when a new match verdict renders
   const matchSignature = `${context.brideName}|${context.groomName}|${context.verdict}|${context.overallScore}|${language}`;
   useEffect(() => {
     cleanupAudio();
     setStatus('idle');
     setTranscript('');
+    setElapsedSec(0);
     setErrorMsg(null);
 
     if (autoSpeak && autoTriggeredKeyRef.current !== matchSignature) {
@@ -233,45 +244,27 @@ export function MarriageVoiceNarrator({
   };
 
   const isYes = context.verdict === 'YES';
+  const formatSec = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  const progressPct = status === 'idle' ? 0 : Math.min(96, (elapsedSec / 65) * 100);
 
   return (
-    <div className="space-y-4">
-      <div
-        className={`rounded-2xl border p-5 backdrop-blur-xl ${
-          isYes
-            ? 'border-emerald-400/35 bg-emerald-500/[0.06]'
-            : 'border-rose-400/35 bg-rose-500/[0.06]'
-        }`}
-      >
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <p className="font-mono text-[11px] uppercase tracking-wider text-[#E5C158]">
-              AI Voice Verdict Explanation
-            </p>
-            <h3 className="mt-0.5 font-serif text-xl font-semibold text-white">
-              Hear the Direct {isYes ? 'YES' : 'NO'} Answer Aloud
-            </h3>
-            <p className="mt-1 text-xs text-slate-300">
-              Calm natural voice explains the YES/NO verdict, all real-life positives, honest negatives, and long-lasting outlook.
-            </p>
-          </div>
-
-          <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300 select-none">
-              <input
-                type="checkbox"
-                checked={autoSpeak}
-                onChange={toggleAutoSpeak}
-                className="h-3.5 w-3.5 accent-[#E5C158]"
-              />
-              <span>Auto-speak</span>
-            </label>
-
+    <div
+      className={`rounded-2xl border backdrop-blur-xl ${
+        isYes
+          ? 'border-emerald-400/30 bg-[#071413]/75'
+          : 'border-rose-500/35 bg-[#18090E]/80'
+      } ${compact ? 'p-4' : 'p-5'} space-y-3.5`}
+    >
+      {/* Side-by-side Voice Action Dock on Desktop, Stacked 48px Touch Buttons on Mobile */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        {/* Audio Explanation Controls + Equalizer */}
+        <div className="flex min-w-0 flex-1 flex-col gap-2.5 sm:flex-row sm:items-center">
+          <div className="flex flex-wrap items-center gap-2">
             {status === 'connecting' ? (
               <button
                 type="button"
                 onClick={stopNarration}
-                className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-white/20 whitespace-nowrap"
+                className="inline-flex min-h-[48px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl border border-white/20 bg-white/10 px-5 text-xs font-semibold text-white transition hover:bg-white/20 whitespace-nowrap"
               >
                 <Loader2 className="h-4 w-4 animate-spin text-[#E5C158]" />
                 <span>Connecting Voice...</span>
@@ -281,16 +274,16 @@ export function MarriageVoiceNarrator({
                 <button
                   type="button"
                   onClick={togglePauseResume}
-                  className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-4 py-2.5 text-xs font-semibold text-[#05060F] shadow-[0_0_24px_rgba(229,193,88,0.28)] transition hover:brightness-110 whitespace-nowrap"
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-5 text-xs font-semibold text-[#05060F] shadow-[0_0_24px_rgba(229,193,88,0.28)] transition hover:brightness-110 whitespace-nowrap"
                 >
                   {status === 'paused' ? (
                     <>
-                      <Play className="h-3.5 w-3.5 fill-current" />
+                      <Play className="h-4 w-4 fill-current" />
                       <span>Resume</span>
                     </>
                   ) : (
                     <>
-                      <Pause className="h-3.5 w-3.5 fill-current" />
+                      <Pause className="h-4 w-4 fill-current" />
                       <span>Pause</span>
                     </>
                   )}
@@ -298,7 +291,7 @@ export function MarriageVoiceNarrator({
                 <button
                   type="button"
                   onClick={startNarration}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-3.5 py-2.5 text-xs font-semibold text-white transition hover:bg-white/20 whitespace-nowrap"
+                  className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/[0.07] px-4 text-xs font-semibold text-white transition hover:bg-white/15 whitespace-nowrap"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   <span>Replay</span>
@@ -308,73 +301,102 @@ export function MarriageVoiceNarrator({
               <button
                 type="button"
                 onClick={startNarration}
-                className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-5 py-2.5 text-xs font-semibold text-[#05060F] shadow-[0_0_28px_rgba(229,193,88,0.28)] transition hover:brightness-110 whitespace-nowrap"
+                className="inline-flex min-h-[48px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-5 text-xs font-semibold text-[#05060F] shadow-[0_0_24px_rgba(229,193,88,0.26)] transition hover:brightness-110 whitespace-nowrap"
               >
                 <Volume2 className="h-4 w-4" />
-                <span>Play Full Voice Explanation</span>
+                <span>Play Full Audio Explanation</span>
               </button>
             )}
           </div>
+
+          {/* Animated Waveform + Progress Bar */}
+          <div className="flex min-w-0 flex-1 items-center gap-3 rounded-xl border border-white/[0.07] bg-[#05060F]/55 px-3.5 py-2.5">
+            <div className="flex h-5 items-center gap-1 shrink-0" aria-hidden="true">
+              {[0, 1, 2, 3, 4, 5].map((idx) => (
+                <motion.span
+                  key={idx}
+                  className={`w-[3px] rounded-full ${isYes ? 'bg-emerald-300' : 'bg-rose-300'}`}
+                  animate={
+                    status === 'speaking'
+                      ? { scaleY: [0.35, 1.35 + (idx % 2) * 0.45, 0.45] }
+                      : status === 'paused'
+                        ? { scaleY: 0.45 }
+                        : { scaleY: 0.28 + (idx % 3) * 0.14 }
+                  }
+                  style={{ height: 14, transformOrigin: 'center' }}
+                  transition={
+                    status === 'speaking'
+                      ? {
+                          duration: 0.65 + (idx % 3) * 0.14,
+                          repeat: Infinity,
+                          ease: 'easeInOut',
+                          delay: idx * 0.08,
+                        }
+                      : { duration: 0.2 }
+                  }
+                />
+              ))}
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    isYes ? 'bg-emerald-400' : 'bg-rose-400'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300">
+                <span className="truncate">
+                  {status === 'speaking'
+                    ? 'Speaking direct explanation...'
+                    : status === 'paused'
+                      ? 'Paused'
+                      : 'Voice ready · Auto-play toggle'}
+                </span>
+                <span className="font-mono tabular-nums text-slate-400">{formatSec(elapsedSec)}</span>
+              </div>
+            </div>
+            <label className="hidden sm:inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] text-slate-300 select-none">
+              <input
+                type="checkbox"
+                checked={autoSpeak}
+                onChange={toggleAutoSpeak}
+                className="h-3.5 w-3.5 accent-[#E5C158]"
+              />
+              <span>Auto</span>
+            </label>
+          </div>
         </div>
 
-        {/* Live Audio Wave Indicator */}
-        {(status === 'speaking' || status === 'paused') && (
-          <div className="mt-4 flex items-center gap-1.5" aria-label={status === 'paused' ? 'Voice paused' : 'Voice playing'}>
-            {[0, 1, 2, 3, 4, 5, 6].map((idx) => (
-              <motion.span
-                key={idx}
-                className={`w-1 rounded-full ${isYes ? 'bg-emerald-300' : 'bg-rose-300'}`}
-                animate={
-                  status === 'paused'
-                    ? { height: 7 }
-                    : { height: [6, 20 + (idx % 3) * 6, 8] }
-                }
-                transition={
-                  status === 'paused'
-                    ? { duration: 0.2 }
-                    : {
-                        duration: 0.75 + (idx % 3) * 0.14,
-                        repeat: Infinity,
-                        ease: 'easeInOut',
-                        delay: idx * 0.08,
-                      }
-                }
-              />
-            ))}
-            <span className="ml-2 font-mono text-[11px] text-slate-300">
-              {status === 'paused' ? 'Paused — tap Resume to continue' : 'Speaking full match explanation...'}
-            </span>
-          </div>
-        )}
-
-        {errorMsg && (
-          <p className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200">
-            {errorMsg}
-          </p>
-        )}
-
-        {transcript && (
-          <div className="mt-4 rounded-xl border border-white/10 bg-[#05060F]/60 px-4 py-3 text-xs leading-relaxed text-slate-200">
-            <p className="mb-1 font-mono text-[10px] uppercase tracking-wider text-[#E5C158]/80">
-              Spoken Transcript
-            </p>
-            <p>{transcript}</p>
-          </div>
-        )}
+        {/* Glowing Live Call CTA */}
+        <button
+          type="button"
+          onClick={() => {
+            stopNarration();
+            onAskOnLiveCall();
+          }}
+          className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-xl border border-[#E5C158]/55 bg-[#E5C158]/16 px-5 text-xs font-semibold text-[#F9E8B0] shadow-[0_0_26px_rgba(229,193,88,0.18)] transition hover:border-[#E5C158] hover:bg-[#E5C158]/24 whitespace-nowrap"
+        >
+          <Phone className="h-4 w-4 text-[#E5C158]" />
+          <span>Start Live Call About This Match</span>
+        </button>
       </div>
 
-      {/* Seamless Live Voice Call Handoff */}
-      <button
-        type="button"
-        onClick={() => {
-          stopNarration();
-          onAskOnLiveCall();
-        }}
-        className="flex w-full items-center justify-center gap-2.5 rounded-2xl border border-[#E5C158]/55 bg-gradient-to-r from-[#E5C158]/20 via-[#E5C158]/15 to-[#E5C158]/20 px-5 py-3.5 text-sm font-semibold text-[#F9E8B0] shadow-[0_0_28px_rgba(229,193,88,0.18)] transition hover:border-[#E5C158] hover:shadow-[0_0_36px_rgba(229,193,88,0.3)]"
-      >
-        <Phone className="h-4 w-4 text-[#E5C158]" />
-        <span>Start Live Call About This Match</span>
-      </button>
+      {errorMsg && (
+        <p className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200">
+          {errorMsg}
+        </p>
+      )}
+
+      {transcript && (
+        <div className="rounded-xl border border-white/10 bg-[#05060F]/60 px-4 py-3 text-xs leading-relaxed text-slate-200">
+          <p className="mb-1 text-[10px] font-medium uppercase tracking-wider text-[#E5C158]/80">
+            Spoken Transcript
+          </p>
+          <p>{transcript}</p>
+        </div>
+      )}
     </div>
   );
 }

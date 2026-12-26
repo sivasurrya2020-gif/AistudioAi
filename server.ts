@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import http from 'http';
 import path from 'path';
 import express from 'express';
@@ -121,6 +122,227 @@ function summarizeApiError(err: unknown): { status: number; message: string } {
   return { status, message: raw };
 }
 
+// =====================================================================
+// SERVER RESILIENCE HELPERS: RETRY, SAFE JSON, CHAT SANITIZER & CACHE
+// =====================================================================
+async function withGeminiRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  const delays = [600, 1500];
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const e = err as { status?: number; message?: string; error?: { message?: string } };
+      const status = e?.status ?? 0;
+      const msg = String(e?.error?.message || e?.message || '');
+      const transient =
+        status === 429 ||
+        status === 503 ||
+        status === 502 ||
+        status === 504 ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('overloaded');
+      if (transient && attempt < maxRetries) {
+        const wait = (delays[attempt] ?? 1500) + Math.floor(Math.random() * 200);
+        await new Promise((r) => setTimeout(r, wait));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+function safeParseJson<T = Record<string, unknown>>(rawText?: string): T | null {
+  if (!rawText || typeof rawText !== 'string') return null;
+  let cleaned = rawText.trim();
+  if (!cleaned) return null;
+
+  // Strip markdown code fences (```json ... ``` or ``` ... ```)
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (fenceMatch) cleaned = fenceMatch[1].trim();
+
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    // Fallback: extract outermost JSON object/array
+    const objMatch = cleaned.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
+    if (objMatch) {
+      try {
+        return JSON.parse(objMatch[1]) as T;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+interface RawServerChatMsg {
+  role?: string;
+  content?: string;
+  text?: string;
+  parts?: Array<{ text?: string }>;
+}
+
+function sanitizeServerChatTurns(
+  contents?: RawServerChatMsg[],
+  messages?: RawServerChatMsg[],
+  maxTurns = 10
+): Array<{ type: 'user_input' | 'model_output'; content: Array<{ type: 'text'; text: string }> }> {
+  const source = Array.isArray(contents) && contents.length > 0 ? contents : Array.isArray(messages) ? messages : [];
+  const merged: Array<{ role: 'user' | 'model'; text: string }> = [];
+
+  for (const item of source) {
+    if (!item || typeof item !== 'object') continue;
+    const rawRole = String(item.role || '').toLowerCase();
+    if (rawRole === 'system') continue;
+    const role: 'user' | 'model' = rawRole === 'user' ? 'user' : 'model';
+
+    let extracted = '';
+    if (Array.isArray(item.parts)) {
+      extracted = item.parts
+        .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+        .join('\n');
+    } else if (typeof item.text === 'string') {
+      extracted = item.text;
+    } else if (typeof item.content === 'string') {
+      extracted = item.content;
+    }
+
+    const cleaned = extracted.trim();
+    if (!cleaned) continue;
+
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === role) {
+      prev.text = `${prev.text}\n${cleaned}`;
+    } else {
+      merged.push({ role, text: cleaned });
+    }
+  }
+
+  while (merged.length > 0 && merged[0].role !== 'user') {
+    merged.shift();
+  }
+
+  let sliced = merged.length > maxTurns ? merged.slice(-maxTurns) : merged;
+  while (sliced.length > 0 && sliced[0].role !== 'user') {
+    sliced.shift();
+  }
+
+  return sliced.map((t) => ({
+    type: t.role === 'user' ? ('user_input' as const) : ('model_output' as const),
+    content: [{ type: 'text' as const, text: t.text }],
+  }));
+}
+
+// Lightweight in-memory LRU/TTL cache for geocoding & timezone lookups
+class TtlCache<V> {
+  private map = new Map<string, { value: V; expiresAt: number }>();
+  constructor(private maxSize: number, private ttlMs: number) {}
+  get(key: string): V | null {
+    const entry = this.map.get(key);
+    if (!entry) return null;
+    if (Date.now() > entry.expiresAt) {
+      this.map.delete(key);
+      return null;
+    }
+    this.map.delete(key);
+    this.map.set(key, entry);
+    return entry.value;
+  }
+  set(key: string, value: V): void {
+    if (this.map.has(key)) this.map.delete(key);
+    if (this.map.size >= this.maxSize) {
+      const oldest = this.map.keys().next().value;
+      if (oldest !== undefined) this.map.delete(oldest);
+    }
+    this.map.set(key, { value, expiresAt: Date.now() + this.ttlMs });
+  }
+}
+
+const geocodeCache = new TtlCache<unknown[]>(400, 24 * 60 * 60 * 1000);
+const timezoneCache = new TtlCache<{ timezone: string; utcOffsetMinutes: number; utcOffsetLabel: string }>(
+  600,
+  24 * 60 * 60 * 1000
+);
+
+// =====================================================================
+// SERVER-VERIFIED ADMIN DEBUG PASSCODE (process.env.ADMIN_DEBUG_PIN + first-run claim)
+// =====================================================================
+let claimedAdminHash: { salt: string; hash: Buffer } | null = null;
+const adminSessionTokens = new Set<string>();
+
+function hashPin(pin: string, salt?: string): { salt: string; hash: Buffer } {
+  const s = salt || crypto.randomBytes(16).toString('hex');
+  const h = crypto.scryptSync(pin, s, 32);
+  return { salt: s, hash: h };
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+app.get('/api/admin/status', (_req, res) => {
+  const envPin = (process.env.ADMIN_DEBUG_PIN || '').trim();
+  if (envPin.length > 0) {
+    res.json({ configured: true, source: 'env' });
+    return;
+  }
+  if (claimedAdminHash) {
+    res.json({ configured: true, source: 'claimed' });
+    return;
+  }
+  res.json({ configured: false, source: 'unconfigured' });
+});
+
+app.post('/api/admin/setup-pin', (req, res) => {
+  const envPin = (process.env.ADMIN_DEBUG_PIN || '').trim();
+  if (envPin.length > 0 || claimedAdminHash) {
+    res.status(409).json({ error: 'Admin passcode is already configured.' });
+    return;
+  }
+  const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+  if (pin.length < 4 || pin.length > 32) {
+    res.status(400).json({ error: 'Passcode must be between 4 and 32 characters.' });
+    return;
+  }
+  claimedAdminHash = hashPin(pin);
+  const token = crypto.randomBytes(24).toString('hex');
+  adminSessionTokens.add(token);
+  res.json({ token });
+});
+
+app.post('/api/admin/verify-pin', (req, res) => {
+  const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+  if (!pin) {
+    res.status(400).json({ error: 'Please enter the admin passcode.' });
+    return;
+  }
+  const envPin = (process.env.ADMIN_DEBUG_PIN || '').trim();
+  let matched = false;
+  if (envPin.length > 0) {
+    matched = constantTimeEquals(pin, envPin);
+  } else if (claimedAdminHash) {
+    const attempt = hashPin(pin, claimedAdminHash.salt);
+    matched = crypto.timingSafeEqual(attempt.hash, claimedAdminHash.hash);
+  } else {
+    res.status(400).json({ error: 'Admin passcode has not been set up yet.' });
+    return;
+  }
+  if (!matched) {
+    res.status(401).json({ error: 'Incorrect passcode.' });
+    return;
+  }
+  const token = crypto.randomBytes(24).toString('hex');
+  adminSessionTokens.add(token);
+  res.json({ token });
+});
+
 // 1. Worldwide Geocoding Autocomplete (Nominatim primary + Open-Meteo fallback)
 app.get('/api/geocode', async (req, res) => {
   const q = String(req.query.q || '').trim();
@@ -128,6 +350,13 @@ app.get('/api/geocode', async (req, res) => {
 
   if (q.length < 2) {
     res.json({ results: [] });
+    return;
+  }
+
+  const cacheKey = `${q.toLowerCase()}|${dateStr || ''}`;
+  const cached = geocodeCache.get(cacheKey);
+  if (cached) {
+    res.json({ results: cached });
     return;
   }
 
@@ -188,6 +417,7 @@ app.get('/api/geocode', async (req, res) => {
             utcOffsetLabel: offset.label,
           };
         });
+        geocodeCache.set(cacheKey, results);
         res.json({ results });
         return;
       }
@@ -236,6 +466,7 @@ app.get('/api/geocode', async (req, res) => {
           utcOffsetLabel: offset.label,
         };
       });
+      if (results.length > 0) geocodeCache.set(cacheKey, results);
       res.json({ results });
       return;
     }
@@ -256,6 +487,12 @@ app.get('/api/timezone', (req, res) => {
     res.status(400).json({ error: 'Valid latitude and longitude are required.' });
     return;
   }
+  const tzCacheKey = `${lat.toFixed(3)}|${lng.toFixed(3)}|${dateStr || ''}`;
+  const cachedTz = timezoneCache.get(tzCacheKey);
+  if (cachedTz) {
+    res.json(cachedTz);
+    return;
+  }
   let timezone = 'UTC';
   try {
     timezone = tzLookup(lat, lng);
@@ -263,20 +500,24 @@ app.get('/api/timezone', (req, res) => {
     timezone = 'UTC';
   }
   const offset = getUtcOffsetInfo(timezone, dateStr);
-  res.json({ timezone, utcOffsetMinutes: offset.minutes, utcOffsetLabel: offset.label });
+  const payload = { timezone, utcOffsetMinutes: offset.minutes, utcOffsetLabel: offset.label };
+  timezoneCache.set(tzCacheKey, payload);
+  res.json(payload);
 });
 
-// 3. Streaming Multi-turn Vedic Chat Consultation
+// 3. Streaming Multi-turn Vedic Chat Consultation (strictly sanitized turns)
 app.post('/api/astro/chat', async (req, res) => {
-  const { profile, chartSummary, messages, language } = req.body as {
+  const { profile, chartSummary, contents, messages, language } = req.body as {
     profile: Record<string, unknown>;
     chartSummary: Record<string, unknown>;
-    messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+    contents?: RawServerChatMsg[];
+    messages?: RawServerChatMsg[];
     language: string;
   };
 
-  if (!Array.isArray(messages) || messages.length === 0) {
-    res.status(400).json({ error: 'At least one message is required.' });
+  const formattedInput = sanitizeServerChatTurns(contents, messages, 10);
+  if (formattedInput.length === 0) {
+    res.status(400).json({ error: 'Please send a non-empty message.' });
     return;
   }
 
@@ -296,21 +537,16 @@ app.post('/api/astro/chat', async (req, res) => {
       `Keep every answer crisp, direct, warm, and easily scannable in real-life language (no walls of text, no astrology jargon). Ground truth birth chart & active transits JSON:\n${JSON.stringify({ profile, chart: chartSummary })}`
     );
 
-    // Keep latest 10 turns for sub-500ms first-token latency even in long chats
-    const trimmedMessages = messages.slice(-10);
-    const formattedInput = trimmedMessages.map((m) => ({
-      type: m.role === 'user' ? ('user_input' as const) : ('model_output' as const),
-      content: [{ type: 'text' as const, text: m.content }],
-    }));
-
-    const stream = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: formattedInput,
-      system_instruction: systemInstruction,
-      stream: true,
-      store: false,
-      generation_config: { thinking_level: 'minimal' },
-    });
+    const stream = await withGeminiRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: formattedInput,
+        system_instruction: systemInstruction,
+        stream: true,
+        store: false,
+        generation_config: { thinking_level: 'minimal' },
+      })
+    );
 
     for await (const event of stream) {
       if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
@@ -460,8 +696,11 @@ Make every bullet crisp, honest, deeply specific to real life, and completely fr
       },
     });
 
-    const raw = interaction.output_text?.trim() || '{}';
-    const parsed = JSON.parse(raw);
+    const parsed = safeParseJson<Record<string, unknown>>(interaction.output_text);
+    if (!parsed) {
+      res.status(502).json({ error: 'Received an unreadable report format. Please tap Retry.' });
+      return;
+    }
     res.json({ report: { ...parsed, generatedAt: new Date().toISOString() } });
   } catch (err) {
     const info = summarizeApiError(err);
@@ -511,6 +750,143 @@ Write a warm, clear, everyday real-life consultation (ZERO astrology jargon) cov
     });
 
     res.json({ narrative: interaction.output_text || '' });
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 5B. Unique Couple-Fingerprint Anti-Template A-to-Z Marriage Report (Structured JSON)
+app.post('/api/astro/marriage-unique-report', async (req, res) => {
+  const { brideName, groomName, language, verdict, overallScore, coupleFingerprint } = req.body as {
+    brideName?: string;
+    groomName?: string;
+    language?: string;
+    verdict?: 'YES' | 'NO';
+    overallScore?: number;
+    coupleFingerprint?: Record<string, unknown>;
+  };
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  if (!brideName || !groomName || !coupleFingerprint) {
+    res.status(400).json({ error: 'Missing brideName, groomName, or coupleFingerprint.' });
+    return;
+  }
+
+  try {
+    const systemInstruction = `You are a 50-year Grandmaster Vedic Astrologer writing a COMPLETELY UNIQUE, deeply personalized real-life Marriage Porutham report for ONE specific couple.
+
+${formatLanguageDirective(language || 'en')}
+
+CRITICAL ANTI-TEMPLATE INSTRUCTIONS (ZERO EXCEPTIONS):
+1. NEVER use generic boilerplate clichés or copy-paste phrases like "minor ego clashes in first 2 years", "adjusting to habits", "busy work schedules", "natural teamwork lifts savings", or "deep lifelong friendship grows calmer with age" unless the Couple Fingerprint JSON actually indicates that exact pattern.
+2. Address ${brideName} and ${groomName} by their ACTUAL NAMES inside specific points.
+3. Contrast their REAL individual temperaments & communication styles from \`individualPsychology\` (e.g., direct vs. guarded, planner vs. spontaneous, calm vs. intense).
+4. Ground EVERY single pillar of \`aToZReport\` (Personal, Career, Intimacy, Finance, Ayul Kalam, Baby/Parenthood, Family/In-Laws, Trust, Crisis Survival, Year-by-Year Evolution) in THIS couple's actual calculated strengths, weak points, and exact upcoming milestone years from \`next10YearDasaTimelines\`.
+   - For example, cite real calendar years when career/wealth accelerates vs. real years when emotional/stress sensitivity peaks (computed from their actual timelines).
+5. If verdict is YES, highlight THIS couple's distinctive superpower AND their honest unique friction area (no two YES couples may read alike!).
+6. If verdict is NO, state THIS couple's EXACT distinct dealbreakers clearly and compassionately (e.g. severe communication friction vs. mismatched long-term stability vs. colliding stressful life phases — no two NO couples may read alike!).
+7. Stand firmly by the exact calculated verdict: ${verdict} (${overallScore}%). NEVER invent "CONDITIONAL" or "Moderate".
+8. ZERO ASTROLOGY JARGON RULE (100% LOCKED): NEVER mention planet names (Sun, Moon, Mars, Mercury, Jupiter, Venus, Saturn, Rahu, Ketu, Sani, Guru, Chevvai, Sukran, Budhan), house numbers (1st/2nd/4th/5th/7th/8th/10th/11th/12th house), Lagna, Rasi, Nakshatra, Gana, Yoni, Rajju, Vedhai, Vasya, Mahendra, Stree Deergha, Dina, Dosha, Sevvaai, Sarpa, Papasamyam, Thara, Dasa, Bhukti, Sandhi, D1, D9, D10, or Navamsa anywhere in the JSON text! Translate EVERY single hidden technical fact into pure everyday human life language.`;
+
+    const pillarSchema = {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        number: { type: 'integer' },
+        title: { type: 'string' },
+        subtitle: { type: 'string' },
+        rating: { type: 'string', enum: ['Strong', 'Balanced', 'Caution'] },
+        score: { type: 'integer' },
+        positive: { type: 'string' },
+        negative: { type: 'string' },
+        insight: { type: 'string' },
+      },
+      required: ['id', 'number', 'title', 'subtitle', 'rating', 'score', 'positive', 'negative', 'insight'],
+    };
+
+    const responseSchema = {
+      type: 'object',
+      properties: {
+        lifetimeLabel: { type: 'string' },
+        lifetimeDetail: { type: 'string' },
+        evolutionTimeline: {
+          type: 'object',
+          properties: {
+            year2: { type: 'string' },
+            year5: { type: 'string' },
+            year10Plus: { type: 'string' },
+          },
+          required: ['year2', 'year5', 'year10Plus'],
+        },
+        d1Summary: { type: 'string' },
+        d9Summary: { type: 'string' },
+        weddingWindow: { type: 'string' },
+        realLifePositives: { type: 'array', items: { type: 'string' } },
+        realLifeNegatives: { type: 'array', items: { type: 'string' } },
+        finalTakeaway: { type: 'string' },
+        aToZReport: { type: 'array', items: pillarSchema },
+      },
+      required: [
+        'lifetimeLabel',
+        'lifetimeDetail',
+        'evolutionTimeline',
+        'd1Summary',
+        'd9Summary',
+        'weddingWindow',
+        'realLifePositives',
+        'realLifeNegatives',
+        'finalTakeaway',
+        'aToZReport',
+      ],
+    };
+
+    const prompt = `Generate the completely unique, chart-specific A-to-Z Marriage Report for Bride **${brideName}** and Groom **${groomName}**.
+Exact Verdict: **${verdict}** · Exact Score: **${overallScore}%**
+
+PRIVATE COUPLE FINGERPRINT JSON (analyze every number & timeline silently; NEVER output technical astrology names):
+${JSON.stringify(coupleFingerprint)}
+
+Return STRICT JSON matching the schema with:
+- \`realLifePositives\`: exactly 4 sharp, couple-specific everyday positives (mention names and exact dynamics).
+- \`realLifeNegatives\`: exactly 4 sharp, honest, couple-specific challenges or dealbreakers (mention names and exact timing/contrast).
+- \`aToZReport\`: exactly 10 pillars numbered 1 to 10 covering:
+  1. personal (Personal & Emotional Life)
+  2. career (Career & Professional Growth)
+  3. intimacy (Intimacy & Physical Chemistry)
+  4. finance (Finance, Savings & Assets)
+  5. longevity (Long-Term Stability & Resilience)
+  6. parenthood (Children & Parenthood Timing)
+  7. family (Family & In-Laws Harmony)
+  8. trust (Trust, Peace & Communication)
+  9. crisis (Crisis Survival & Tough Phases)
+  10. evolution (Year-by-Year 10-Year Evolution — cite exact real calendar years from next10YearDasaTimelines!)
+- Realistic pillar \`score\` values (30–96) strictly proportional to THIS couple's fingerprint sub-scores and matching rating (\`Strong\` >= 72, \`Balanced\` 55–71, \`Caution\` < 55).
+- \`weddingWindow\`: specific favorable upcoming year/month window (or advice to wait for a healthier match if NO).`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: responseSchema,
+      },
+    });
+
+    const parsed = safeParseJson<Record<string, unknown>>(interaction.output_text);
+    if (!parsed) {
+      res.status(502).json({ error: 'Personalized report came back unreadable. Please retry.' });
+      return;
+    }
+    res.json({ report: parsed });
   } catch (err) {
     const info = summarizeApiError(err);
     res.status(info.status).json({ error: info.message });
@@ -644,7 +1020,11 @@ SINGLE REMEDY RULE: For pariharam, give ONLY simple calm guidance — quiet sinc
       },
     });
 
-    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    const parsed = safeParseJson<Record<string, unknown>>(interaction.output_text);
+    if (!parsed) {
+      res.status(502).json({ error: 'Oracle response could not be parsed. Please retry.' });
+      return;
+    }
     res.json({ result: parsed });
   } catch (err) {
     const info = summarizeApiError(err);
@@ -713,7 +1093,11 @@ app.post('/api/astro/verify-past', async (req, res) => {
       },
     });
 
-    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    const parsed = safeParseJson<Record<string, unknown>>(interaction.output_text);
+    if (!parsed) {
+      res.status(502).json({ error: 'Verification report could not be parsed. Please retry.' });
+      return;
+    }
     res.json({ report: { ...parsed, generatedAt: new Date().toISOString() } });
   } catch (err) {
     const info = summarizeApiError(err);
@@ -721,11 +1105,16 @@ app.post('/api/astro/verify-past', async (req, res) => {
   }
 });
 
-// Phase 3 helper to validate base64 image payload
+// Phase 3 strict helper to validate pure base64 image payload (strips any Data URL prefix)
 function parseImagePayload(imageBase64: unknown, mimeType: unknown): { data: string; mime_type: string } | null {
-  if (typeof imageBase64 !== 'string' || imageBase64.length < 20) return null;
-  const cleaned = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
-  const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/heic'];
+  if (typeof imageBase64 !== 'string' || imageBase64.length < 32) return null;
+  const cleaned = imageBase64
+    .replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/i, '')
+    .replace(/\s+/g, '');
+  if (!cleaned || cleaned.length < 32) return null;
+  // Sanity check that string contains valid base64 characters only
+  if (!/^[A-Za-z0-9+/=_-]+$/.test(cleaned)) return null;
+  const allowed = ['image/jpeg', 'image/png', 'image/webp'];
   const mime = typeof mimeType === 'string' && allowed.includes(mimeType) ? mimeType : 'image/jpeg';
   return { data: cleaned, mime_type: mime };
 }
@@ -815,7 +1204,13 @@ Return ONLY valid JSON matching the requested schema. Never fabricate unreadable
       },
     });
 
-    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    const parsed = safeParseJson<Record<string, unknown>>(interaction.output_text);
+    if (!parsed) {
+      res.status(502).json({
+        error: 'The chart photo was too blurry or angled to extract cleanly. Please retake in bright, flat light.',
+      });
+      return;
+    }
     res.json({ result: parsed });
   } catch (err) {
     const info = summarizeApiError(err);
@@ -918,7 +1313,13 @@ Examine the uploaded palm photo (Life Line, Head Line, Heart Line, Fate Line, an
       },
     });
 
-    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    const parsed = safeParseJson<Record<string, unknown>>(interaction.output_text);
+    if (!parsed) {
+      res.status(502).json({
+        error: 'Could not read the palm lines clearly from this photo. Try soft natural daylight with fingers relaxed.',
+      });
+      return;
+    }
     res.json({ result: parsed });
   } catch (err) {
     const info = summarizeApiError(err);
@@ -1013,7 +1414,13 @@ Analyze the uploaded room photo or floor plan with entrance facing ${direction}.
       },
     });
 
-    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    const parsed = safeParseJson<Record<string, unknown>>(interaction.output_text);
+    if (!parsed) {
+      res.status(502).json({
+        error: 'Could not clearly scan this room or floor plan. Please upload a brighter, sharper image.',
+      });
+      return;
+    }
     res.json({ result: { ...parsed, facingDirection: direction } });
   } catch (err) {
     const info = summarizeApiError(err);
@@ -1123,6 +1530,7 @@ wss.on('connection', (clientWs: WebSocket) => {
         realLifeReasons?: string[];
         finalTakeaway?: string;
         hiddenAuditSummary?: Record<string, unknown> | string;
+        coupleFingerprint?: Record<string, unknown>;
         brideChartSummary?: Record<string, unknown>;
         groomChartSummary?: Record<string, unknown>;
       };
@@ -1164,8 +1572,8 @@ ${pronunciationRules}
 MANDATORY NARRATION ORDER & RULES:
 1. Deliver the exact calculated verdict (${mc.verdict} — ${mc.verdictLabel}, ${mc.overallScore}%) clearly and warmly right at the start.
 2. NEVER change a NO into a YES using remedies or prayers.
-3. Naturally walk through the A-to-Z highlights from \`aToZReport\` and \`d1d9Harmony\`: Personal Life, Career after Marriage, Intimacy/Physical Harmony, Finance & Wealth, Ayul Kalam (Longevity), Baby/Parenthood, Family/In-Laws, Trust, and Crisis Survival.
-4. Clearly mention BOTH the real-life POSITIVES and honest real-life NEGATIVES / CHALLENGES, plus the ideal wedding window or recommendation.
+3. Naturally walk through the A-to-Z highlights from \`aToZReport\`, \`d1d9Harmony\`, and the couple's unique \`coupleFingerprint\` (real personality contrast & exact upcoming milestone years): Personal Life, Career after Marriage, Intimacy/Physical Harmony, Finance & Wealth, Long-Term Stability, Baby/Parenthood, Family/In-Laws, Trust, and Crisis Survival.
+4. Clearly mention BOTH the unique real-life POSITIVES and honest real-life NEGATIVES / CHALLENGES specific to ${mc.brideName || 'the Bride'} and ${mc.groomName || 'the Groom'} (NO generic clichés!).
 5. Close with one calm, decisive takeaway sentence.
 6. ZERO JARGON: NEVER say planet names, house numbers, Lagna, Rasi, Nakshatra, Dasa, Bhukti, Rajju, Vedhai, Dosha, D1, D9, or Thara Palan aloud.
 
@@ -1178,7 +1586,7 @@ ${pronunciationRules}
 
 LIVE MARRIAGE CALL RULES:
 1. Stand firmly by the exact calculated verdict: ${mc.verdict} (${mc.verdictLabel}, ${mc.overallScore}%).
-2. Answer questions directly using the full A-to-Z report (\`aToZReport\`: Personal, Career, Intimacy, Finance, Ayul Kalam, Baby, Family, Trust, Crisis Survival, Timing) plus \`d1d9Harmony\`, BOTH charts, and real-life Positives & Negatives. Never claim prayers/remedies flip a NO into a YES.
+2. Answer questions directly using the couple's unique \`coupleFingerprint\` (exact temperament contrast & 10-year milestone years), full \`aToZReport\`, \`d1d9Harmony\`, BOTH charts, and real-life Positives & Negatives. Never claim prayers/remedies flip a NO into a YES, and avoid generic clichés.
 3. ZERO JARGON: NEVER say planet names (Saturn, Jupiter, Mars, Rahu, Ketu, Venus, Mercury, Sun, Moon, Sani, Guru, Chevvai), house numbers, Lagna, Rasi, Nakshatra, Dasa, Bhukti, Rajju, Vedhai, Dosha, D1, D9, or Thara Palan aloud.
 4. Keep each spoken answer warm, honest, calm, and conversational (2 to 4 clear sentences).
 5. Only share personal Brahma Muhurtham prayer (3:00 AM – 5:00 AM) if explicitly asked for personal peace. ZERO mantras, slokas, gemstones, rituals, or sound/music.
