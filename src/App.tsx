@@ -346,7 +346,11 @@ export default function App() {
                 />
               )}
               {activeTab === 'predictions' && (
-                <PredictionsView profile={activeProfile} chart={chart} />
+                <PredictionsView
+                  profile={activeProfile}
+                  chart={chart}
+                  adminDebugUnlocked={adminDebugUnlocked}
+                />
               )}
               {activeTab === 'dasa' && (
                 <DasaGocharaView profile={activeProfile} chart={chart} />

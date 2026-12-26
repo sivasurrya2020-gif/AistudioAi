@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, Sunrise } from 'lucide-react';
+import { AlertTriangle, BookOpen, CheckCircle2, Loader2, RefreshCw, Sparkles, Sunrise } from 'lucide-react';
 import { BirthProfile, JathagamChart, MultiDimensionalReport } from '../types/astro';
 import { buildChartSummaryForAI } from '../lib/vedicEngine';
 import { getPublicSingleRemedy } from '../lib/singleRemedy';
 import { RealLifeModulesPanel } from './RealLifeModulesPanel';
+import { PersonalLifeBiographyPanel } from './PersonalLifeBiographyPanel';
 import {
   acquireScopedAbort,
   cancelScopedRequest,
@@ -15,9 +16,11 @@ import {
 interface PredictionsViewProps {
   profile: BirthProfile;
   chart: JathagamChart;
+  adminDebugUnlocked?: boolean;
 }
 
-export function PredictionsView({ profile, chart }: PredictionsViewProps) {
+export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: PredictionsViewProps) {
+  const [viewMode, setViewMode] = useState<'biography' | 'forecast'>('biography');
   const cacheKey = `astromind_pred_${profile.id}_${profile.language}`;
   const [report, setReport] = useState<MultiDimensionalReport | null>(() => {
     try {
@@ -96,6 +99,52 @@ export function PredictionsView({ profile, chart }: PredictionsViewProps) {
       transition={{ duration: 0.35 }}
       className="space-y-8"
     >
+      {/* Clean Mode Switcher: Personal Life Biography vs 9-Pillar Forecast */}
+      <div className="inline-flex w-full flex-wrap gap-1.5 rounded-2xl border border-white/10 bg-[#080C1D]/85 p-1.5 sm:w-auto">
+        <button
+          type="button"
+          onClick={() => setViewMode('biography')}
+          className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-medium transition sm:flex-initial whitespace-nowrap ${
+            viewMode === 'biography'
+              ? 'bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] text-[#05060F] font-semibold'
+              : 'text-slate-300 hover:bg-white/[0.04] hover:text-white'
+          }`}
+        >
+          <BookOpen className="h-4 w-4 shrink-0" />
+          <span>
+            {profile.language === 'ta'
+              ? 'என் வாழ்க்கைக் கதை'
+              : 'My Life Story (Biography)'}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('forecast')}
+          className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-medium transition sm:flex-initial whitespace-nowrap ${
+            viewMode === 'forecast'
+              ? 'bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] text-[#05060F] font-semibold'
+              : 'text-slate-300 hover:bg-white/[0.04] hover:text-white'
+          }`}
+        >
+          <Sparkles className="h-4 w-4 shrink-0" />
+          <span>
+            {profile.language === 'ta'
+              ? '9 துறைகள் & தொழில் வழிகாட்டி'
+              : '9-Pillar Forecast & Career'}
+          </span>
+        </button>
+      </div>
+
+      {viewMode === 'biography' && (
+        <PersonalLifeBiographyPanel
+          profile={profile}
+          chart={chart}
+          adminDebugUnlocked={adminDebugUnlocked}
+        />
+      )}
+
+      {viewMode === 'forecast' && (
+      <div className="space-y-8">
       <section className="glass-panel rounded-2xl p-6 sm:p-7">
         <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
           <div>
@@ -351,6 +400,8 @@ export function PredictionsView({ profile, chart }: PredictionsViewProps) {
             ))}
           </section>
         </>
+      )}
+      </div>
       )}
     </motion.div>
   );

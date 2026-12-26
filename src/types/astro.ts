@@ -749,3 +749,206 @@ export interface ChildBlueprintResult {
   childChart: JathagamChart;
 }
 
+// Personal Life Biography: Past, Present, Future & Personality Evolution
+export type LifeWindowCategory = 'trauma' | 'failure' | 'success' | 'turning_point' | 'mixed';
+
+export interface LifeTimelineEntry {
+  id: string;
+  mahaLord: PlanetId;
+  bhuktiLord: PlanetId;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  startYear: number;
+  endYear: number;
+  startAge: number;
+  endAge: number;
+  ageRangeLabel: string;
+  yearRangeLabel: string;
+  category: LifeWindowCategory;
+  intensityScore: number; // 0..100 (higher = stronger impact)
+  favorabilityScore: number; // -100..+100
+  domainFocus: string;
+  internalReason: string;
+  isCurrent: boolean;
+}
+
+export interface ParentHiddenProfile {
+  houseNumber: 4 | 9;
+  houseRasi: string;
+  houseLord: PlanetId;
+  houseLordHouse: number;
+  houseLordDignity: Dignity;
+  houseOccupants: PlanetId[];
+  houseAspectedBy: PlanetId[];
+  savBindus: number;
+  karaka: 'Moon' | 'Sun';
+  karakaHouse: number;
+  karakaRasi: string;
+  karakaDignity: Dignity;
+  karakaShadbalaPct: number;
+  karakaAfflictedBy: PlanetId[];
+  karakaSupportedBy: PlanetId[];
+  warmthScore: number; // 0..100
+  strictnessScore: number; // 0..100
+  sacrificeOrStruggleScore: number; // 0..100
+  bondStyle: 'close_nurturing' | 'warm_but_protective' | 'strict_respectful' | 'complex_distant' | 'proud_demanding';
+  keyTraitTags: string[];
+}
+
+export interface HomeEnvironmentProfile {
+  h2Lord: PlanetId;
+  h2Dignity: Dignity;
+  h2SavBindus: number;
+  h4SavBindus: number;
+  childhoodStabilityScore: number; // 0..100
+  financialSwingScore: number; // 0..100 (higher = bigger ups & downs)
+  emotionalWarmthScore: number; // 0..100
+  unspokenPressureScore: number; // 0..100
+  atmosphereTag: string;
+}
+
+export interface EducationHiddenProfile {
+  h4Status: string;
+  h5Status: string;
+  h9Status: string;
+  mercuryDignity: Dignity;
+  mercuryHouse: number;
+  mercuryShadbalaPct: number;
+  jupiterDignity: Dignity;
+  jupiterHouse: number;
+  jupiterShadbalaPct: number;
+  learningStyle: 'practical_street_smart' | 'deep_academic' | 'hybrid_versatile';
+  skillVsDegreeEdge: 'self_learned_skill' | 'formal_degree' | 'balanced_both';
+  studyYearsAge12To23: {
+    ageRangeLabel: string;
+    yearRangeLabel: string;
+    mahaLord: PlanetId;
+    bhuktiLord: PlanetId;
+    focusLevel: 'high_focus' | 'steady' | 'distracted' | 'break_or_shift';
+    internalNote: string;
+  }[];
+  distractionRiskAges: string[];
+  peakFocusAges: string[];
+}
+
+export interface PersonalityEvolutionHidden {
+  past: {
+    moonRasi: string;
+    moonNakshatra: string;
+    moonHouse: number;
+    moonDignity: Dignity;
+    earlyDashas: string[];
+    coreMarkers: string[];
+  };
+  present: {
+    lagnaRasi: string;
+    lagnaLord: PlanetId;
+    lagnaLordHouse: number;
+    lagnaLordDignity: Dignity;
+    activeMaha: PlanetId;
+    activeBhukti: PlanetId;
+    activeAntara: PlanetId;
+    transitPressureCount: number;
+    transitSupportCount: number;
+    coreMarkers: string[];
+  };
+  future: {
+    upcomingMahas: string[];
+    d9LagnaRasi: string;
+    d9MoonRasi: string;
+    d9SunRasi: string;
+    d9JupiterRasi: string;
+    d9SaturnRasi: string;
+    d9VenusRasi: string;
+    d9LagnaLord: PlanetId;
+    maturationMarkers: string[];
+  };
+}
+
+export interface PersonalLifeFingerprint {
+  computedAtIso: string;
+  birthYear: number;
+  currentYear: number;
+  currentAge: number;
+  ageMappedHistory: LifeTimelineEntry[];
+  spotlightPastWindows: LifeTimelineEntry[];
+  upcomingWindows: LifeTimelineEntry[];
+  motherProfile: ParentHiddenProfile;
+  fatherProfile: ParentHiddenProfile;
+  homeEnvironment: HomeEnvironmentProfile;
+  educationProfile: EducationHiddenProfile;
+  personalityEvolution: PersonalityEvolutionHidden;
+  presentSnapshot: {
+    todayLabel: string;
+    currentMahaRange: string;
+    currentBhuktiRange: string;
+    currentAntaraRange: string;
+    currentChapterTone: 'growth' | 'pressure' | 'transition' | 'building';
+    closingPhaseDate: string;
+    nextPhaseStartDate: string;
+    nextPhaseTone: 'growth' | 'pressure' | 'transition' | 'building';
+  };
+}
+
+export interface BiographyPastChapter {
+  id: string;
+  periodLabel: string;
+  ageLabel: string;
+  category: 'trauma' | 'failure' | 'success';
+  title: string;
+  story: string;
+  lesson: string;
+}
+
+export interface BiographyFutureMilestone {
+  periodLabel: string;
+  ageLabel: string;
+  type: 'breakthrough' | 'caution';
+  title: string;
+  detail: string;
+  precaution: string;
+}
+
+export interface BiographyPersonalityStage {
+  archetype: string;
+  summary: string;
+  traits: string[];
+}
+
+export interface PersonalLifeBiographyReport {
+  heroHeadline: string;
+  heroSubtitle: string;
+  section1Childhood: {
+    motherPersonality: string;
+    motherBond: string;
+    fatherPersonality: string;
+    fatherBond: string;
+    homeVibe: string;
+    studiesJourney: string;
+    academicTurningPoints: string[];
+  };
+  section2PastChapters: BiographyPastChapter[];
+  section3Present: {
+    headline: string;
+    silentWeight: string;
+    moneyStatus: string;
+    careerStatus: string;
+    relationshipStatus: string;
+    mentalPeace: string;
+    closingPhase: string;
+    startingPhase: string;
+  };
+  section4Future: {
+    headline: string;
+    overallRise: string;
+    upcomingMilestones: BiographyFutureMilestone[];
+  };
+  section5Evolution: {
+    pastSelf: BiographyPersonalityStage;
+    presentSelf: BiographyPersonalityStage;
+    futureSelf: BiographyPersonalityStage;
+  };
+  generatedAt: string;
+}
+
+

@@ -147,7 +147,7 @@ export const NORTH_INDIAN_HOUSE_CENTERS: Record<number, { x: number; y: number }
 export const UI_LABELS = {
   en: {
     jathagam: 'My Jathagam',
-    predictions: 'Life Predictions',
+    predictions: 'My Life Story',
     dasa: 'Dasa & Kochara',
     prashna: 'Prashna / Jamakkol',
     marriage: 'Synastry & Match',
@@ -158,7 +158,7 @@ export const UI_LABELS = {
   },
   ta: {
     jathagam: 'என் ஜாதகம்',
-    predictions: 'பலன்கள்',
+    predictions: 'என் வாழ்க்கைக் கதை',
     dasa: 'தசா & கோச்சாரம்',
     prashna: 'ஜாமக்கோள் பிரசன்னம்',
     marriage: 'பொருத்தம் & வழிகாட்டி',
@@ -169,7 +169,7 @@ export const UI_LABELS = {
   },
   tanglish: {
     jathagam: 'En Jathagam',
-    predictions: 'Life Palangal',
+    predictions: 'En Life Story',
     dasa: 'Dasa & Kochara',
     prashna: 'Prashna Oracle',
     marriage: 'Porutham & Match',

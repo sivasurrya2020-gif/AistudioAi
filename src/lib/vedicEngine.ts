@@ -28,6 +28,10 @@ import {
   buildAllRealLifeModules,
   computePrivateAskOnlyLuckyNumbers,
 } from './realLifeModules';
+import {
+  buildCompactLifeFingerprintForAI,
+  buildPersonalLifeFingerprint,
+} from './personalLifeEngine';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -987,11 +991,13 @@ export function buildChartSummaryForAI(
     })(),
     ...(() => {
       const modules = buildAllRealLifeModules(chart, language);
+      const lifeFp = buildPersonalLifeFingerprint(chart, dob);
       return {
         careerDnaBlueprint: modules.careerDna,
         cautionPeriodPlaybook: modules.cautionPlaybook,
         nextLevelGrowthRoadmap: modules.growthRoadmap,
         privateAskOnlyLuckyNumbers: computePrivateAskOnlyLuckyNumbers(chart, dob),
+        personalLifeFingerprint: buildCompactLifeFingerprintForAI(lifeFp),
       };
     })(),
   };

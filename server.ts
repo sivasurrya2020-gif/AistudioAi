@@ -96,8 +96,9 @@ STRICT SINGLE REMEDY RULE (CRITICAL — ZERO EXCEPTIONS):
 - NEVER reveal why that Deity was chosen. NEVER mention "5th house", "9th house", or any ruling planet name.
 - COMPLETELY FORBIDDEN: ZERO mantras, beeja mantras, slokas, japa, chanting, gemstones, yantras, rituals, fasting rules, multiple temple lists, numerology lectures, or healing sound/music frequencies.
 
-REAL-LIFE MODULES & ON-DEMAND LUCKY NUMBER RULE (STRICT):
+REAL-LIFE MODULES, LIFE BIOGRAPHY & ON-DEMAND LUCKY NUMBER RULE (STRICT):
 - When asked about job vs business, best industries, career timing, tough/caution periods, or next-level growth, align your answer seamlessly with "careerDnaBlueprint", "cautionPeriodPlaybook", and "nextLevelGrowthRoadmap" from the JSON — still in plain everyday words with ZERO planet/house jargon.
+- When asked about childhood, parents ("appa amma character"), studies, past emotional hurts/failures/successes, present struggles, future roadmap, or personality evolution ("epdi irundhen / epdi aaguven"), use "personalLifeFingerprint" seamlessly with exact ages/years and empathetic veteran-sage accuracy — ZERO planet/house/Dasa jargon.
 - **ASK-ONLY LUCKY NUMBER RULE**: NEVER mention, hint at, or volunteer lucky numbers on your own. ONLY IF the user explicitly asks for their lucky number (e.g., "What is my lucky number?" or "Enakku lucky number enna?"), read "privateAskOnlyLuckyNumbers" privately and reply simply with those lucky numbers and lucky calendar dates (still zero jargon).
 
 Avoid robotic disclaimers or filler. ${contextLabel}`;
@@ -705,6 +706,255 @@ Make every bullet crisp, honest, deeply specific to real life, and completely fr
   } catch (err) {
     const info = summarizeApiError(err);
     res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 4B. Personal Life Biography Streaming Engine (Past, Present, Future & Personality Evolution)
+app.post('/api/astro/life-biography-stream', async (req, res) => {
+  const { profile, lifeFingerprint, language } = req.body as {
+    profile?: Record<string, unknown>;
+    lifeFingerprint?: Record<string, unknown>;
+    language?: string;
+  };
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  if (!lifeFingerprint) {
+    res.status(400).json({ error: 'Missing computed personal life data.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  try {
+    const systemInstruction = `You are a deeply empathetic 50-year veteran Tamil sage and life storyteller who already knows this person's entire life intimately — their parents, childhood home, school years, silent hurts, failures, proud wins, present silent weight, future rise, and personality transformation.
+
+${formatLanguageDirective(language || 'en')}
+
+CRITICAL ZERO-JARGON RULE (100% LOCKED — ZERO EXCEPTIONS):
+- NEVER mention ANY planet name (Sun, Moon, Mars, Mercury, Jupiter, Venus, Saturn, Rahu, Ketu, Sani, Guru, Chevvai, Sukran, Budhan, Surya, Chandra).
+- NEVER mention ANY house number (1st, 2nd, 4th, 5th, 6th, 7th, 8th, 9th, 10th, 11th, 12th house), Lagna, Rasi, Nakshatra, Dasa, Bhukti, Antara, Gochara, Navamsa, D9, Shadbala, Ashtakavarga, bindus, aspects, or astrology terms.
+- Speak ONLY in warm, piercing, deeply relatable everyday human truth — as if reading their real autobiography back to them.
+- Return ONLY a valid JSON object matching the exact schema requested (no markdown fences, no commentary outside JSON).
+- Ground every single periodLabel and ageLabel strictly in the exact years and ages provided in the private fingerprint JSON.
+- Do NOT invent any 20-year wave scores, numerology lucky numbers, mantras, gemstones, or rituals.
+- In precautions, offer calm, practical everyday advice (and at most one gentle mention of quiet heartfelt morning prayer during Brahma Muhurtham 3:00–5:00 AM if helpful).`;
+
+    const prompt = `Write this person's deeply personal Life Biography ("Past, Present, Future & Personality Evolution") from their private life fingerprint.
+
+Person Profile:
+${JSON.stringify(profile || {})}
+
+Private Calculated Life Fingerprint (STRICTLY HIDDEN — translate every marker into pure relatable human story):
+${JSON.stringify(lifeFingerprint)}
+
+Return STRICT JSON matching this exact structure:
+- heroHeadline: poignant, memorable 1-line headline about their life arc
+- heroSubtitle: warm 1-2 sentence overview speaking directly to them ("You...")
+- section1Childhood:
+  - motherPersonality: heartfelt 2-3 sentence portrait of who their mother truly is as a person
+  - motherBond: honest 2 sentence portrait of their emotional bond with mother
+  - fatherPersonality: respectful, honest 2-3 sentence portrait of their father's nature and style
+  - fatherBond: honest 2 sentence portrait of their bond with father
+  - homeVibe: 2-3 sentences on the growing-up household atmosphere & financial/emotional rhythm
+  - studiesJourney: 3-4 sentences on their school & college reality, learning style (practical vs textbook), strengths, distractions, and skill-vs-degree truth
+  - academicTurningPoints: array of 2-3 concise age-labeled study highlights (exact ages/years from educationJourney)
+- section2PastChapters: array of 4 to 6 chronological turning-point cards taken strictly from pastSpotlightChapters (include trauma/emotional hurt, failure/hard lesson, and success/bright moment):
+  - id: string
+  - periodLabel: exact years (e.g. "2012–2015")
+  - ageLabel: exact age (e.g. "Age 14–17")
+  - category: strictly one of "trauma" | "failure" | "success"
+  - title: crisp vivid title
+  - story: deeply relatable 2-3 sentences about what that phase felt like in real life
+  - lesson: 1 clear sentence on how it shaped them
+- section3Present:
+  - headline: resonant headline about their current chapter today
+  - silentWeight: what is quietly weighing on their mind right now
+  - moneyStatus: honest snapshot of finances right now
+  - careerStatus: honest snapshot of work/direction right now
+  - relationshipStatus: honest snapshot of love/family/trust right now
+  - mentalPeace: honest snapshot of inner energy & peace right now
+  - closingPhase: what exact old phase/habit is closing now (cite closingPhaseDate)
+  - startingPhase: what new chapter is quietly opening now (cite nextPhaseStartDate)
+- section4Future:
+  - headline: uplifting, realistic headline about what is coming next
+  - overallRise: 2-3 sentences on how their life stabilizes and rises
+  - upcomingMilestones: array of 4 to 5 exact upcoming windows from upcomingMilestones:
+    - periodLabel: exact Month & Year range
+    - ageLabel: exact age range
+    - type: strictly "breakthrough" or "caution"
+    - title: crisp title
+    - detail: 2 clear sentences on what opens up or gets tested
+    - precaution: 1 practical real-life precaution (empty string "" only if not needed)
+- section5Evolution:
+  - pastSelf: { archetype, summary (2-3 sentences), traits (4 crisp short tags) }
+  - presentSelf: { archetype, summary (2-3 sentences), traits (4 crisp short tags) }
+  - futureSelf: { archetype, summary (2-3 sentences), traits (4 crisp short tags) }`;
+
+    const stream = await withGeminiRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction: systemInstruction,
+        stream: true,
+        store: false,
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              heroHeadline: { type: 'string' },
+              heroSubtitle: { type: 'string' },
+              section1Childhood: {
+                type: 'object',
+                properties: {
+                  motherPersonality: { type: 'string' },
+                  motherBond: { type: 'string' },
+                  fatherPersonality: { type: 'string' },
+                  fatherBond: { type: 'string' },
+                  homeVibe: { type: 'string' },
+                  studiesJourney: { type: 'string' },
+                  academicTurningPoints: { type: 'array', items: { type: 'string' } },
+                },
+                required: [
+                  'motherPersonality',
+                  'motherBond',
+                  'fatherPersonality',
+                  'fatherBond',
+                  'homeVibe',
+                  'studiesJourney',
+                  'academicTurningPoints',
+                ],
+              },
+              section2PastChapters: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    periodLabel: { type: 'string' },
+                    ageLabel: { type: 'string' },
+                    category: { type: 'string', enum: ['trauma', 'failure', 'success'] },
+                    title: { type: 'string' },
+                    story: { type: 'string' },
+                    lesson: { type: 'string' },
+                  },
+                  required: ['id', 'periodLabel', 'ageLabel', 'category', 'title', 'story', 'lesson'],
+                },
+              },
+              section3Present: {
+                type: 'object',
+                properties: {
+                  headline: { type: 'string' },
+                  silentWeight: { type: 'string' },
+                  moneyStatus: { type: 'string' },
+                  careerStatus: { type: 'string' },
+                  relationshipStatus: { type: 'string' },
+                  mentalPeace: { type: 'string' },
+                  closingPhase: { type: 'string' },
+                  startingPhase: { type: 'string' },
+                },
+                required: [
+                  'headline',
+                  'silentWeight',
+                  'moneyStatus',
+                  'careerStatus',
+                  'relationshipStatus',
+                  'mentalPeace',
+                  'closingPhase',
+                  'startingPhase',
+                ],
+              },
+              section4Future: {
+                type: 'object',
+                properties: {
+                  headline: { type: 'string' },
+                  overallRise: { type: 'string' },
+                  upcomingMilestones: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        periodLabel: { type: 'string' },
+                        ageLabel: { type: 'string' },
+                        type: { type: 'string', enum: ['breakthrough', 'caution'] },
+                        title: { type: 'string' },
+                        detail: { type: 'string' },
+                        precaution: { type: 'string' },
+                      },
+                      required: ['periodLabel', 'ageLabel', 'type', 'title', 'detail', 'precaution'],
+                    },
+                  },
+                },
+                required: ['headline', 'overallRise', 'upcomingMilestones'],
+              },
+              section5Evolution: {
+                type: 'object',
+                properties: {
+                  pastSelf: {
+                    type: 'object',
+                    properties: {
+                      archetype: { type: 'string' },
+                      summary: { type: 'string' },
+                      traits: { type: 'array', items: { type: 'string' } },
+                    },
+                    required: ['archetype', 'summary', 'traits'],
+                  },
+                  presentSelf: {
+                    type: 'object',
+                    properties: {
+                      archetype: { type: 'string' },
+                      summary: { type: 'string' },
+                      traits: { type: 'array', items: { type: 'string' } },
+                    },
+                    required: ['archetype', 'summary', 'traits'],
+                  },
+                  futureSelf: {
+                    type: 'object',
+                    properties: {
+                      archetype: { type: 'string' },
+                      summary: { type: 'string' },
+                      traits: { type: 'array', items: { type: 'string' } },
+                    },
+                    required: ['archetype', 'summary', 'traits'],
+                  },
+                },
+                required: ['pastSelf', 'presentSelf', 'futureSelf'],
+              },
+            },
+            required: [
+              'heroHeadline',
+              'heroSubtitle',
+              'section1Childhood',
+              'section2PastChapters',
+              'section3Present',
+              'section4Future',
+              'section5Evolution',
+            ],
+          },
+        },
+      })
+    );
+
+    for await (const event of stream) {
+      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+        res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
+      }
+    }
+    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+    res.end();
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.write(`data: ${JSON.stringify({ error: info.message })}\n\n`);
+    res.end();
   }
 });
 
@@ -1602,7 +1852,7 @@ HIDDEN ENGINE, SIMPLE REAL-LIFE VOICE RULES (CRITICAL):
 2. ZERO NAVAGRAHA LECTURES: NEVER say planet names (Saturn, Jupiter, Mars, Rahu, Ketu, Venus, Mercury, Sun, Moon, Sani, Guru, Chevvai), house numbers, Lagna, Rasi, Nakshatra, Dasa, Bhukti, aspects, or astrology jargon aloud. Speak purely about real-life events, work, money, love, family, health, and exact month/year timing.
 3. Keep each spoken turn short, warm, and natural (2 to 4 simple sentences).
 4. SINGLE REMEDY RULE: If asked for a remedy, solution, or peace/protection, advise ONLY quiet, sincere prayer from the heart daily during Brahma Muhurtham (3:00 AM – 5:00 AM) to the exact Deity in "selectedBrahmaMuhurthamPrayer" below — NEVER mention 5th/9th house or any planet name. ZERO mantras, slokas, gemstones, rituals, yantras, temples, numerology lectures, or sound/music.
-5. MODULES & ASK-ONLY LUCKY NUMBER RULE: Use "careerDnaBlueprint" (job vs business & fields), "cautionPeriodPlaybook" (how to stay safe in tough periods), and "nextLevelGrowthRoadmap" (superpower & 1-3 year plan) when asked. NEVER mention or volunteer lucky numbers on your own — ONLY share "privateAskOnlyLuckyNumbers" if the user explicitly asks for their lucky number.
+5. MODULES, LIFE BIOGRAPHY & ASK-ONLY LUCKY NUMBER RULE: Use "careerDnaBlueprint" (job vs business & fields), "cautionPeriodPlaybook" (how to stay safe in tough periods), and "nextLevelGrowthRoadmap" (superpower & 1-3 year plan) when asked. Use "personalLifeFingerprint" when asked about childhood, parents ("appa amma character"), studies, past hurts/failures/successes, present reality, future roadmap, or personality evolution — cite exact ages/years warmly with ZERO astrology jargon. NEVER mention or volunteer lucky numbers on your own — ONLY share "privateAskOnlyLuckyNumbers" if the user explicitly asks for their lucky number.
 
 PRIVATE INTERNAL CHART CONTEXT (DO NOT READ JARGON ALOUD):
 ${JSON.stringify({ profile: msg.profile, chart: msg.chartSummary })}`;

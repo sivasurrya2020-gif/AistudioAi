@@ -12,6 +12,7 @@ import type {
   MultiDimensionalReport,
   PalmAnalysisResult,
   PastVerificationReport,
+  PersonalLifeBiographyReport,
   VastuAnalysisResult,
 } from '../types/astro';
 
@@ -494,6 +495,65 @@ export async function fetchPredictionsReport(params: {
   if (!data?.report) throw new Error('Predictions report could not be generated.');
   setCachedAiReport(params.cacheKey, data.report);
   return data.report;
+}
+
+function safeParseClientJson<T>(raw: string): T | null {
+  let cleaned = raw.trim();
+  const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (fence) cleaned = fence[1].trim();
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const obj = cleaned.match(/\{[\s\S]*\}/);
+    if (!obj) return null;
+    try {
+      return JSON.parse(obj[0]) as T;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export async function streamPersonalLifeBiography(params: {
+  cacheKey: string;
+  forceRefresh?: boolean;
+  profile: Record<string, unknown>;
+  lifeFingerprint: Record<string, unknown>;
+  language: Language;
+  onProgress?: (charsReceived: number) => void;
+  signal?: AbortSignal;
+}): Promise<PersonalLifeBiographyReport> {
+  if (!params.forceRefresh) {
+    const cached = getCachedAiReport<PersonalLifeBiographyReport>(params.cacheKey);
+    if (cached) return cached;
+  }
+
+  let buffer = '';
+  await streamSsePost(
+    '/api/astro/life-biography-stream',
+    {
+      profile: params.profile,
+      lifeFingerprint: params.lifeFingerprint,
+      language: params.language,
+    },
+    (chunk) => {
+      buffer += chunk;
+      params.onProgress?.(buffer.length);
+    },
+    params.signal
+  );
+
+  const parsed = safeParseClientJson<Omit<PersonalLifeBiographyReport, 'generatedAt'>>(buffer);
+  if (!parsed || !parsed.section1Childhood || !parsed.section5Evolution) {
+    throw new Error('Could not complete your life biography right now. Please tap Retry.');
+  }
+
+  const report: PersonalLifeBiographyReport = {
+    ...parsed,
+    generatedAt: new Date().toISOString(),
+  };
+  setCachedAiReport(params.cacheKey, report);
+  return report;
 }
 
 export interface UniqueMarriageReportPayload {
