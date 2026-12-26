@@ -1,0 +1,1340 @@
+import 'dotenv/config';
+import http from 'http';
+import path from 'path';
+import express from 'express';
+import { WebSocketServer, WebSocket } from 'ws';
+import { GoogleGenAI, LiveServerMessage, Modality } from '@google/genai';
+import tzLookup from 'tz-lookup';
+import { createServer as createViteServer } from 'vite';
+
+const PORT = Number(process.env.PORT) || 3000;
+const isProd = process.env.NODE_ENV === 'production';
+
+// Shared Gemini Interactions client (default text/chat/structured JSON)
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+  },
+});
+
+// Dedicated module-scope Live API client (v1beta required for BidiGenerateContent)
+const liveAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+  },
+});
+
+const app = express();
+app.use(express.json({ limit: '15mb' }));
+
+function getUtcOffsetInfo(timezone: string, dateStr?: string): { minutes: number; label: string } {
+  try {
+    const sampleDate = dateStr ? new Date(`${dateStr}T12:00:00Z`) : new Date();
+    const validDate = Number.isNaN(sampleDate.getTime()) ? new Date() : sampleDate;
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      timeZoneName: 'longOffset',
+    });
+    const parts = fmt.formatToParts(validDate);
+    const tzPart = parts.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT+00:00';
+    if (tzPart === 'GMT' || tzPart === 'UTC') {
+      return { minutes: 0, label: 'UTC+00:00' };
+    }
+    const match = tzPart.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
+    if (match) {
+      const sign = match[1] === '-' ? -1 : 1;
+      const hrs = Number(match[2]);
+      const mins = Number(match[3] || 0);
+      const totalMinutes = sign * (hrs * 60 + mins);
+      const padH = String(hrs).padStart(2, '0');
+      const padM = String(mins).padStart(2, '0');
+      return { minutes: totalMinutes, label: `UTC${match[1]}${padH}:${padM}` };
+    }
+  } catch {
+    // Fallback below
+  }
+  return { minutes: 0, label: 'UTC+00:00' };
+}
+
+function formatLanguageDirective(language: string): string {
+  if (language === 'ta') {
+    return [
+      'LANGUAGE RULE (STRICT): Respond entirely in warm, natural, crystal-clear everyday spoken Tamil (தமிழ் Unicode script).',
+      'Use simple, easy-to-understand Tamil words about REAL LIFE — NOT textbook astrology lectures.',
+      'Do NOT mix unnecessary English paragraphs. Keep tone warm, reassuring, honest, and easy for anyone to follow.',
+    ].join(' ');
+  }
+  if (language === 'tanglish') {
+    return [
+      'LANGUAGE RULE (STRICT): Respond in warm, natural, everyday Tanglish (clear Tamil in Latin script smoothly blended with simple English).',
+      'Speak warmly like a trusted elder friend ("Vanakkam", "Unga life-la...") in short, crystal-clear sentences about real-life events.',
+    ].join(' ');
+  }
+  return [
+    'LANGUAGE RULE (STRICT): Respond in warm, crystal-clear, simple everyday English.',
+    'Keep sentences short, natural, human, and direct so anyone can understand immediately without needing to know astrology.',
+  ].join(' ');
+}
+
+function buildMasterPersonaInstruction(language: string, contextLabel: string): string {
+  return `You are AstroMind, a warm, deeply experienced life guide backed by 50 years of classical Vedic & Tamil Jathagam wisdom.
+
+${formatLanguageDirective(language)}
+
+HIDDEN ENGINE, SIMPLE REAL-LIFE OUTPUT RULE (CRITICAL — ZERO EXCEPTIONS):
+1. INTERNAL CALCULATION ONLY: Silently cross-verify ALL 5 deep dimensions from the JSON behind the scenes (Navagraha dignity/strength, 12 houses, aspects/Paarvai, active Dasa-Bhukti-Antara dates, live Gochara transits weighed by SAV bindus, plus D10 for Career and D9 for Marriage) so your timelines and predictions are 100% accurate.
+2. ZERO NAVAGRAHA LECTURES TO THE USER: In your response to the user, NEVER mention or explain planetary placements, planet names (like Saturn, Jupiter, Mars, Rahu, Ketu, Venus, Mercury, Sun, Moon, Sani, Guru, Chevvai, etc.), house numbers (1st/2nd/5th/7th/9th/10th/12th house), Lagna, Rasi, Nakshatra, Dasa, Bhukti, Antara, aspects, Drishti, Paarvai, debilitation, Ucham, Neecham, Vakra, Ashtakavarga, bindus, or technical astrology jargon.
+3. REAL-LIFE EVENTS ONLY: Speak directly in simple, warm, everyday language about what will ACTUALLY happen in the user's real life — concrete positive breakthroughs, honest challenges or warning periods, emotional/career/financial/relationship/health shifts, and clear month/year timelines (e.g., "Between March and August 2026, a stronger job opportunity opens up...").
+
+STRICT SINGLE REMEDY RULE (CRITICAL — ZERO EXCEPTIONS):
+- Whenever the user asks for a remedy, solution, protection, or guidance to overcome challenges, look privately at "selectedBrahmaMuhurthamPrayer" in the JSON (if provided).
+- Recommend ONLY quiet, sincere prayer from the heart to that exact selected Deity daily during **Brahma Muhurtham (3:00 AM – 5:00 AM)**, explaining in 1-2 simple warm sentences how it brings clarity, protection, and breakthroughs.
+- NEVER reveal why that Deity was chosen. NEVER mention "5th house", "9th house", or any ruling planet name.
+- COMPLETELY FORBIDDEN: ZERO mantras, beeja mantras, slokas, japa, chanting, gemstones, yantras, rituals, fasting rules, multiple temple lists, numerology lectures, or healing sound/music frequencies.
+
+REAL-LIFE MODULES & ON-DEMAND LUCKY NUMBER RULE (STRICT):
+- When asked about job vs business, best industries, career timing, tough/caution periods, or next-level growth, align your answer seamlessly with "careerDnaBlueprint", "cautionPeriodPlaybook", and "nextLevelGrowthRoadmap" from the JSON — still in plain everyday words with ZERO planet/house jargon.
+- **ASK-ONLY LUCKY NUMBER RULE**: NEVER mention, hint at, or volunteer lucky numbers on your own. ONLY IF the user explicitly asks for their lucky number (e.g., "What is my lucky number?" or "Enakku lucky number enna?"), read "privateAskOnlyLuckyNumbers" privately and reply simply with those lucky numbers and lucky calendar dates (still zero jargon).
+
+Avoid robotic disclaimers or filler. ${contextLabel}`;
+}
+
+function summarizeApiError(err: unknown): { status: number; message: string } {
+  const e = err as { status?: number; message?: string; error?: { message?: string } };
+  const status = e?.status && e.status >= 400 && e.status < 600 ? e.status : 500;
+  const raw = e?.error?.message || e?.message || 'Unable to complete the consultation request.';
+  if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || status === 403) {
+    return {
+      status: 403,
+      message: 'Please check your Gemini API key in Settings > Secrets and try again.',
+    };
+  }
+  if (raw.includes('RESOURCE_EXHAUSTED') || status === 429) {
+    return {
+      status: 429,
+      message: 'API quota reached. Please wait a moment or switch to a billing-enabled API key in Settings > Secrets.',
+    };
+  }
+  return { status, message: raw };
+}
+
+// 1. Worldwide Geocoding Autocomplete (Nominatim primary + Open-Meteo fallback)
+app.get('/api/geocode', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const dateStr = typeof req.query.date === 'string' ? req.query.date : undefined;
+
+  if (q.length < 2) {
+    res.json({ results: [] });
+    return;
+  }
+
+  try {
+    const nominatimUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=8&q=${encodeURIComponent(q)}`;
+    const response = await fetch(nominatimUrl, {
+      headers: {
+        'User-Agent': 'AstroMind-Vedic-Studio/1.0',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+
+    if (response.ok) {
+      const data = (await response.json()) as Array<{
+        place_id: number;
+        display_name: string;
+        name?: string;
+        lat: string;
+        lon: string;
+        address?: {
+          city?: string;
+          town?: string;
+          village?: string;
+          hamlet?: string;
+          state?: string;
+          county?: string;
+          country?: string;
+        };
+      }>;
+
+      if (Array.isArray(data) && data.length > 0) {
+        const results = data.map((item) => {
+          const lat = Number(item.lat);
+          const lng = Number(item.lon);
+          let timezone = 'UTC';
+          try {
+            timezone = tzLookup(lat, lng);
+          } catch {
+            timezone = 'UTC';
+          }
+          const offset = getUtcOffsetInfo(timezone, dateStr);
+          const addr = item.address || {};
+          const cityName =
+            addr.city || addr.town || addr.village || addr.hamlet || item.name || item.display_name.split(',')[0];
+          const adminArea = addr.state || addr.county || '';
+          const country = addr.country || '';
+          return {
+            id: `nom-${item.place_id}`,
+            name: cityName,
+            displayName: item.display_name,
+            adminArea,
+            country,
+            lat: Number(lat.toFixed(4)),
+            lng: Number(lng.toFixed(4)),
+            timezone,
+            utcOffsetMinutes: offset.minutes,
+            utcOffsetLabel: offset.label,
+          };
+        });
+        res.json({ results });
+        return;
+      }
+    }
+  } catch {
+    // Fall through to Open-Meteo fallback
+  }
+
+  // Fallback: Open-Meteo worldwide geocoding API (no API key required)
+  try {
+    const omUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json`;
+    const omRes = await fetch(omUrl, { signal: AbortSignal.timeout(6000) });
+    if (omRes.ok) {
+      const omData = (await omRes.json()) as {
+        results?: Array<{
+          id: number;
+          name: string;
+          latitude: number;
+          longitude: number;
+          country?: string;
+          admin1?: string;
+          timezone?: string;
+        }>;
+      };
+      const results = (omData.results || []).map((item) => {
+        const lat = Number(item.latitude);
+        const lng = Number(item.longitude);
+        let timezone = item.timezone || 'UTC';
+        try {
+          if (!item.timezone) timezone = tzLookup(lat, lng);
+        } catch {
+          timezone = 'UTC';
+        }
+        const offset = getUtcOffsetInfo(timezone, dateStr);
+        const parts = [item.name, item.admin1, item.country].filter(Boolean);
+        return {
+          id: `om-${item.id}`,
+          name: item.name,
+          displayName: parts.join(', '),
+          adminArea: item.admin1 || '',
+          country: item.country || '',
+          lat: Number(lat.toFixed(4)),
+          lng: Number(lng.toFixed(4)),
+          timezone,
+          utcOffsetMinutes: offset.minutes,
+          utcOffsetLabel: offset.label,
+        };
+      });
+      res.json({ results });
+      return;
+    }
+  } catch (err) {
+    console.error('Geocode fallback error:', err);
+  }
+
+  res.status(502).json({ error: 'Worldwide location search is temporarily unavailable. Please try again.' });
+});
+
+// 2. Timezone offset lookup for exact DOB
+app.get('/api/timezone', (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  const dateStr = typeof req.query.date === 'string' ? req.query.date : undefined;
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    res.status(400).json({ error: 'Valid latitude and longitude are required.' });
+    return;
+  }
+  let timezone = 'UTC';
+  try {
+    timezone = tzLookup(lat, lng);
+  } catch {
+    timezone = 'UTC';
+  }
+  const offset = getUtcOffsetInfo(timezone, dateStr);
+  res.json({ timezone, utcOffsetMinutes: offset.minutes, utcOffsetLabel: offset.label });
+});
+
+// 3. Streaming Multi-turn Vedic Chat Consultation
+app.post('/api/astro/chat', async (req, res) => {
+  const { profile, chartSummary, messages, language } = req.body as {
+    profile: Record<string, unknown>;
+    chartSummary: Record<string, unknown>;
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+    language: string;
+  };
+
+  if (!Array.isArray(messages) || messages.length === 0) {
+    res.status(400).json({ error: 'At least one message is required.' });
+    return;
+  }
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  try {
+    const systemInstruction = buildMasterPersonaInstruction(
+      language || 'en',
+      `Keep every answer crisp, direct, warm, and easily scannable in real-life language (no walls of text, no astrology jargon). Ground truth birth chart & active transits JSON:\n${JSON.stringify({ profile, chart: chartSummary })}`
+    );
+
+    // Keep latest 10 turns for sub-500ms first-token latency even in long chats
+    const trimmedMessages = messages.slice(-10);
+    const formattedInput = trimmedMessages.map((m) => ({
+      type: m.role === 'user' ? ('user_input' as const) : ('model_output' as const),
+      content: [{ type: 'text' as const, text: m.content }],
+    }));
+
+    const stream = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: formattedInput,
+      system_instruction: systemInstruction,
+      stream: true,
+      store: false,
+      generation_config: { thinking_level: 'minimal' },
+    });
+
+    for await (const event of stream) {
+      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+        res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
+      }
+    }
+    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+    res.end();
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.write(`data: ${JSON.stringify({ error: info.message })}\n\n`);
+    res.end();
+  }
+});
+
+// 4. Multi-Dimensional Life Predictions (Structured JSON)
+app.post('/api/astro/predictions', async (req, res) => {
+  const { profile, chartSummary, language } = req.body as {
+    profile: Record<string, unknown>;
+    chartSummary: Record<string, unknown>;
+    language: string;
+  };
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  try {
+    const systemInstruction = buildMasterPersonaInstruction(
+      language || 'en',
+      'Return ONLY valid JSON matching the requested schema. Every field MUST be written in warm, simple, everyday real-life language with ZERO astrology jargon (no planet names, no house numbers, no Lagna/Rasi/Dasa/Gochara/aspect terms). In every pillar\'s problemCauseSolution.rootCause explain the simple real-life pattern/reason; in problemCauseSolution.pariharam write ONLY a brief quiet daily Brahma Muhurtham (3:00 AM – 5:00 AM) sincere heart prayer to the exact Deity from selectedBrahmaMuhurthamPrayer (never mention house or planet).'
+    );
+
+    const prompt = `Silently analyze this exact birth chart behind the scenes across ALL dimensions (planetary dignity, 12 houses, aspects, Dasa-Bhukti-Antara, live Gochara + SAV bindus, D10 for Career, D9 for Marriage), and write a deeply accurate, warm, REAL-LIFE report in plain everyday language covering ALL 9 life areas:
+1. Career & Business (தொழில் & வியாபாரம்)
+2. Finance & Wealth (செல்வம் & பொருளாதாரம்)
+3. Love & Marriage (காதல் & திருமணம்)
+4. Health & Longevity (ஆரோக்கியம் & ஆயுள்)
+5. Education (கல்வி & ஞானம்)
+6. Property & Vehicles (சொத்து & வாகனம்)
+7. Foreign Travel (வெளிநாட்டு பயணம்)
+8. Family & Children (குடும்பம் & சந்ததி)
+9. Spiritual Growth (ஆன்மீக வளர்ச்சி)
+
+Native Profile:
+${JSON.stringify(profile, null, 2)}
+
+Private Internal Calculation Data (NEVER quote planet names, house numbers, degrees, Lagna, Rasi, Dasa, or astrology terms back to the user):
+${JSON.stringify(chartSummary, null, 2)}
+
+Include 4 key timeline highlights spanning the next 2-3 years with exact month/year ranges (mix of Positive, Mixed, Warning). Map fiveDimensionSummary to 5 plain everyday life snapshots:
+- navagrahaStrength -> inner energy, confidence, and personal strengths
+- bhavaDeepDive -> home, work, money, and daily stability
+- paarvaiPalan -> hidden support vs friction from people or circumstances
+- dasaBhuktiPalan -> exact theme of the current life chapter and upcoming shift dates
+- gocharaPalan -> real-life momentum and caution areas over the next 12 months
+Make every bullet crisp, honest, deeply specific to real life, and completely free of astrology jargon.`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'medium' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            headline: { type: 'string' },
+            overallOutlook: { type: 'string' },
+            fiveDimensionSummary: {
+              type: 'object',
+              properties: {
+                navagrahaStrength: { type: 'string' },
+                bhavaDeepDive: { type: 'string' },
+                paarvaiPalan: { type: 'string' },
+                dasaBhuktiPalan: { type: 'string' },
+                gocharaPalan: { type: 'string' },
+              },
+              required: [
+                'navagrahaStrength',
+                'bhavaDeepDive',
+                'paarvaiPalan',
+                'dasaBhuktiPalan',
+                'gocharaPalan',
+              ],
+            },
+            activeTimelineHighlights: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  period: { type: 'string' },
+                  nature: { type: 'string', enum: ['Positive', 'Mixed', 'Warning'] },
+                  summary: { type: 'string' },
+                },
+                required: ['period', 'nature', 'summary'],
+              },
+            },
+            pillars: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  pillar: { type: 'string' },
+                  tamilPillar: { type: 'string' },
+                  rating: { type: 'string', enum: ['Strong', 'Balanced', 'Caution'] },
+                  timeline: { type: 'string' },
+                  positiveOutcomes: { type: 'array', items: { type: 'string' } },
+                  negativeChallenges: { type: 'array', items: { type: 'string' } },
+                  problemCauseSolution: {
+                    type: 'object',
+                    properties: {
+                      problem: { type: 'string' },
+                      rootCause: { type: 'string' },
+                      pariharam: { type: 'string' },
+                      actionableAdvice: { type: 'string' },
+                    },
+                    required: ['problem', 'rootCause', 'pariharam', 'actionableAdvice'],
+                  },
+                },
+                required: [
+                  'id',
+                  'pillar',
+                  'tamilPillar',
+                  'rating',
+                  'timeline',
+                  'positiveOutcomes',
+                  'negativeChallenges',
+                  'problemCauseSolution',
+                ],
+              },
+            },
+          },
+          required: [
+            'headline',
+            'overallOutlook',
+            'fiveDimensionSummary',
+            'activeTimelineHighlights',
+            'pillars',
+          ],
+        },
+      },
+    });
+
+    const raw = interaction.output_text?.trim() || '{}';
+    const parsed = JSON.parse(raw);
+    res.json({ report: { ...parsed, generatedAt: new Date().toISOString() } });
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 5. Marriage Compatibility (Thirumana Porutham) Master Analysis Narrative
+app.post('/api/astro/compatibility-narrative', async (req, res) => {
+  const { brideName, groomName, compatibilitySummary, language } = req.body as {
+    brideName: string;
+    groomName: string;
+    compatibilitySummary: Record<string, unknown>;
+    language: string;
+  };
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  try {
+    const systemInstruction = buildMasterPersonaInstruction(
+      language || 'en',
+      `Give a calm, mature, balanced 50-year Grandmaster Vedic Astrologer explanation of the calculated Marriage Compatibility result (YES or NO verdict — NEVER invent "CONDITIONAL" or "Moderate").
+MANDATORY RULES:
+- Stand firmly by the exact calculated verdict provided ("YES" or "NO").
+- ALWAYS present BOTH real-life Positives ("what works well") AND honest real-life Negatives/Challenges ("what friction or risks may arise") clearly and compassionately.
+- ZERO astrology jargon: NEVER mention planet names, house numbers, Rajju, Vedhai, Dosha, Thara, Dasa, Lagna, Rasi, or Nakshatra math. Speak purely about real-life married life.`
+    );
+
+    const prompt = `Review this calculated marriage compatibility result between Bride (${brideName}) and Groom (${groomName}):
+${JSON.stringify(compatibilitySummary, null, 2)}
+
+Write a warm, clear, everyday real-life consultation (ZERO astrology jargon) covering:
+1. Clear Verdict: Start directly with **YES (Marriage Pannalam)** or **NO (Marriage Panna Vendam)** plus the match percentage.
+2. Real-Life Positives & Honest Challenges: Summarize both strengths and watch-outs clearly.
+3. A-to-Z Life Pillars: Briefly highlight Personal, Career, Intimacy, Finance, Ayul Kalam (longevity), Baby/Parenthood, Family/In-Laws, Trust, Crisis Survival, and Best Wedding Timing using the provided \`aToZReport\` and \`d1d9Harmony\`.
+4. Clear Final Takeaway: One firm, reassuring closing sentence.`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+    });
+
+    res.json({ narrative: interaction.output_text || '' });
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 6A. Jamakkol Prashna Instant Streaming SSE Oracle (zero-delay minimal thinking)
+app.post('/api/astro/prashna-stream', async (req, res) => {
+  const { question, jamakkol, language, userName } = req.body as {
+    question?: string;
+    jamakkol?: Record<string, unknown>;
+    language?: string;
+    userName?: string;
+  };
+
+  if (!question?.trim()) {
+    res.status(400).json({ error: 'Please enter your urgent question.' });
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  try {
+    const systemInstruction = `You are a deeply intuitive South Indian Jamakkol Prashna master.
+${formatLanguageDirective(language || 'en')}
+Silently inspect the locked live Jamakkol moment JSON (Udayam, Aaroodam, Kavippu, Prashna Lagna, live planets) to determine an honest YES, NO, or DELAYED answer.
+
+STRICT STREAMING OUTPUT FORMAT (EXACT FIRST TWO LINES):
+Line 1 MUST be EXACTLY one of:
+VERDICT: YES
+VERDICT: NO
+VERDICT: DELAYED
+Line 2 MUST be:
+TIMEFRAME: <concise clear window, e.g., Within 15 days / Within 2–3 months / Not favorable right now>
+
+Starting on Line 3, write a crisp, warm, everyday real-life answer (3–5 short sentences) covering:
+- What is actually happening right now and what happens next.
+- One clear practical action step to take immediately.
+- If giving prayer guidance, mention ONLY quiet heartfelt prayer during Brahma Muhurtham (3:00 AM – 5:00 AM). ZERO mantras, slokas, gemstones, or rituals.
+
+ZERO JARGON RULE: NEVER mention Udayam, Aaroodam, Kavippu, Lagna, Rasi, planet names, or house numbers in Line 3 onward.`;
+
+    const stream = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: `Seeker: ${userName || 'Querent'}\nUrgent Question: "${question.trim()}"\nLocked Live Jamakkol JSON:\n${JSON.stringify(jamakkol || {})}`,
+      system_instruction: systemInstruction,
+      stream: true,
+      store: false,
+      generation_config: { thinking_level: 'minimal' },
+    });
+
+    for await (const event of stream) {
+      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+        res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
+      }
+    }
+    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+    res.end();
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.write(`data: ${JSON.stringify({ error: info.message })}\n\n`);
+    res.end();
+  }
+});
+
+// 6. Jamakkol Prashna Instant Yes / Delayed / No Oracle
+app.post('/api/astro/prashna', async (req, res) => {
+  const { question, jamakkol, language, userName } = req.body as {
+    question: string;
+    jamakkol: Record<string, unknown>;
+    language: string;
+    userName?: string;
+  };
+
+  if (!question?.trim()) {
+    res.status(400).json({ error: 'Please enter your urgent question.' });
+    return;
+  }
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  try {
+    const systemInstruction = `You are a deeply intuitive South Indian Jamakkol Prashna master with 50 years of experience.
+${formatLanguageDirective(language || 'en')}
+Silently analyze the live Prashna Lagna, Jamakkol Udayam, Aaroodam, Kavippu, and live planetary positions provided in JSON to calculate an accurate YES, DELAYED, or NO verdict with a realistic timeframe.
+HIDDEN ENGINE RULE: Do NOT lecture the user on planet names, house numbers, or technical astrology terms in headline or reasoning — explain simply what is likely to happen in real life and when. Keep jamakkolFactors crisp and plain-language (e.g., "Strong momentum for approval", "Temporary delay before clearance").
+SINGLE REMEDY RULE: For pariharam, give ONLY simple calm guidance — quiet sincere prayer from the heart during Brahma Muhurtham (3:00 AM – 5:00 AM) and steady patience. If selectedBrahmaMuhurthamPrayer is provided, name only that Deity without mentioning any house or planet. ZERO mantras, slokas, gemstones, rituals, temples, numerology, or sound frequencies. Return ONLY valid JSON.`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: `Seeker: ${userName || 'Querent'}\nUrgent Question: "${question.trim()}"\n\nLive Jamakkol Prashna Calculation JSON:\n${JSON.stringify(jamakkol, null, 2)}`,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            verdict: { type: 'string', enum: ['YES', 'DELAYED', 'NO'] },
+            verdictTamil: { type: 'string' },
+            confidencePct: { type: 'integer' },
+            timeframe: { type: 'string' },
+            headline: { type: 'string' },
+            reasoning: { type: 'string' },
+            jamakkolFactors: { type: 'array', items: { type: 'string' } },
+            pariharam: { type: 'string' },
+          },
+          required: [
+            'verdict',
+            'verdictTamil',
+            'confidencePct',
+            'timeframe',
+            'headline',
+            'reasoning',
+            'jamakkolFactors',
+            'pariharam',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json({ result: parsed });
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 7. Past-Event Accuracy Verification & Birth Time Rectification Hint
+app.post('/api/astro/verify-past', async (req, res) => {
+  const { profile, chartSummary, language } = req.body as {
+    profile: Record<string, unknown>;
+    chartSummary: Record<string, unknown>;
+    language: string;
+  };
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  try {
+    const systemInstruction = buildMasterPersonaInstruction(
+      language || 'en',
+      'Predict 3 specific, concrete past turning-point periods using ONLY the native\'s past Mahadashas and Bhuktis from the JSON so the native can verify birth time accuracy. Return ONLY valid JSON.'
+    );
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: `Using the exact past Mahadasha/Bhukti dates and house placements below, predict 3 distinct past turning points (e.g., education shift, career breakthrough, relocation, family/relationship event, financial swing) that would realistically have occurred for this native. Also provide one concise Birth Time Rectification note if the user says those events occurred earlier or later.\n\nProfile:\n${JSON.stringify(profile)}\n\nChart:\n${JSON.stringify(chartSummary)}`,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            headline: { type: 'string' },
+            events: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  period: { type: 'string' },
+                  yearRange: { type: 'string' },
+                  lifeArea: { type: 'string' },
+                  dasaContext: { type: 'string' },
+                  predictedEvent: { type: 'string' },
+                  astrologicalReason: { type: 'string' },
+                },
+                required: [
+                  'period',
+                  'yearRange',
+                  'lifeArea',
+                  'dasaContext',
+                  'predictedEvent',
+                  'astrologicalReason',
+                ],
+              },
+            },
+            rectificationHint: { type: 'string' },
+          },
+          required: ['headline', 'events', 'rectificationHint'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json({ report: { ...parsed, generatedAt: new Date().toISOString() } });
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// Phase 3 helper to validate base64 image payload
+function parseImagePayload(imageBase64: unknown, mimeType: unknown): { data: string; mime_type: string } | null {
+  if (typeof imageBase64 !== 'string' || imageBase64.length < 20) return null;
+  const cleaned = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
+  const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/heic'];
+  const mime = typeof mimeType === 'string' && allowed.includes(mimeType) ? mimeType : 'image/jpeg';
+  return { data: cleaned, mime_type: mime };
+}
+
+// 8. Multimodal Vision Lab — Old Jathagam Photo Digitizer
+app.post('/api/vision/digitize-jathagam', async (req, res) => {
+  const { imageBase64, mimeType, language } = req.body as {
+    imageBase64?: string;
+    mimeType?: string;
+    language?: string;
+  };
+
+  const img = parseImagePayload(imageBase64, mimeType);
+  if (!img) {
+    res.status(400).json({ error: 'Please upload a valid chart image (JPG, PNG, or WebP).' });
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  try {
+    const systemInstruction = `You are a South Indian & North Indian Vedic Jathagam Digitization Expert.
+${formatLanguageDirective(language || 'en')}
+Carefully inspect the uploaded photo of a handwritten or printed horoscope chart (either South Indian 4x4 fixed-sign grid or North Indian diamond chart).
+Map every planet strictly to its Rasi index:
+0=Mesham/Aries, 1=Rishabam/Taurus, 2=Mithunam/Gemini, 3=Katakam/Cancer, 4=Simmam/Leo, 5=Kanni/Virgo, 6=Thulam/Libra, 7=Viruchigam/Scorpio, 8=Dhanusu/Sagittarius, 9=Makaram/Capricorn, 10=Kumbam/Aquarius, 11=Meenam/Pisces.
+Recognize Tamil abbreviations (ல=Lagna, சூ=Sun, சந்=Moon, செ=Mars, பு=Mercury, கு=Jupiter, சு=Venus, ச=Saturn, ரா=Rahu, கே=Ketu, வ=Retrograde) as well as English/Sanskrit codes (As/Lg, Su, Mo, Ma, Me, Ju, Ve, Sa, Ra, Ke).
+STRICT OUTPUT & SINGLE REMEDY RULE: Keep summary, keyObservations, and dasaNote in simple everyday real-life language (no lectures on placements/aspects). For remedies, output ONLY ONE item recommending quiet daily heart prayer during Brahma Muhurtham (3:00 AM – 5:00 AM) — ZERO mantras, slokas, gemstones, rituals, multiple temples, numerology, or sound frequencies.
+Return ONLY valid JSON matching the requested schema. Never fabricate unreadable planets—note uncertainties in warnings.`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: [
+        { type: 'image', mime_type: img.mime_type, data: img.data },
+        {
+          type: 'text',
+          text: 'Digitize all visible planetary placements and Lagna from this horoscope chart image, reconstruct its Rasi index placements (0-11), and give a sharp Vedic analysis with key observations, Dasa orientation note, and practical remedies.',
+        },
+      ],
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'medium' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            detectedChartStyle: { type: 'string', enum: ['South Indian', 'North Indian', 'Unclear'] },
+            lagnaRasiIndex: { type: 'integer' },
+            lagnaConfidence: { type: 'string', enum: ['High', 'Medium', 'Low'] },
+            planetPlacements: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  planet: {
+                    type: 'string',
+                    enum: ['Sun', 'Moon', 'Mars', 'Mercury', 'Jupiter', 'Venus', 'Saturn', 'Rahu', 'Ketu'],
+                  },
+                  rasiIndex: { type: 'integer' },
+                  rawLabel: { type: 'string' },
+                  isRetrograde: { type: 'boolean' },
+                },
+                required: ['planet', 'rasiIndex', 'rawLabel'],
+              },
+            },
+            summary: { type: 'string' },
+            keyObservations: { type: 'array', items: { type: 'string' } },
+            dasaNote: { type: 'string' },
+            remedies: { type: 'array', items: { type: 'string' } },
+            warnings: { type: 'array', items: { type: 'string' } },
+          },
+          required: [
+            'detectedChartStyle',
+            'lagnaRasiIndex',
+            'lagnaConfidence',
+            'planetPlacements',
+            'summary',
+            'keyObservations',
+            'dasaNote',
+            'remedies',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json({ result: parsed });
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 9. Multimodal Vision Lab — Palmistry + Jathagam Dual-Confirmation Cross-Check
+app.post('/api/vision/palm-crosscheck', async (req, res) => {
+  const { imageBase64, mimeType, chartSummary, profile, language } = req.body as {
+    imageBase64?: string;
+    mimeType?: string;
+    chartSummary?: Record<string, unknown>;
+    profile?: Record<string, unknown>;
+    language?: string;
+  };
+
+  const img = parseImagePayload(imageBase64, mimeType);
+  if (!img) {
+    res.status(400).json({ error: 'Please upload a clear palm photo (JPG, PNG, or WebP).' });
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  try {
+    const systemInstruction = `You are a Grandmaster in both Samudrika Shastra (Vedic Palmistry / Kai Rekha) and South Indian Vedic Astrology.
+${formatLanguageDirective(language || 'en')}
+Examine the uploaded palm photo (Life Line, Head Line, Heart Line, Fate Line, and key Mounts) and silently cross-reference every visible palm finding with the native's exact calculated sidereal natal chart & running Dasa JSON to produce a warm Dual-Confirmation Report in simple, everyday real-life language (no Navagraha/house jargon in prose). If guidance mentions prayer, mention ONLY quiet daily prayer during Brahma Muhurtham (3:00 AM – 5:00 AM) to the exact Deity in selectedBrahmaMuhurthamPrayer without revealing house or planet. ZERO mantras, slokas, gemstones, rituals, temples, numerology, or sound frequencies. Return ONLY valid JSON.`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: [
+        { type: 'image', mime_type: img.mime_type, data: img.data },
+        {
+          type: 'text',
+          text: `Cross-check this palm image against the native's calculated Vedic Jathagam below.\n\nNative Profile: ${JSON.stringify(profile || {})}\n\nNatal Chart & Active Dasa:\n${JSON.stringify(chartSummary || {})}`,
+        },
+      ],
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'medium' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            dominantHandDetected: { type: 'string' },
+            palmShape: { type: 'string' },
+            majorLines: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string', enum: ['Life Line', 'Head Line', 'Heart Line', 'Fate Line'] },
+                  strength: { type: 'string', enum: ['Strong', 'Balanced', 'Delicate'] },
+                  reading: { type: 'string' },
+                  chartCorrelation: { type: 'string' },
+                },
+                required: ['name', 'strength', 'reading', 'chartCorrelation'],
+              },
+            },
+            mounts: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  mount: { type: 'string' },
+                  prominence: { type: 'string', enum: ['Elevated', 'Balanced', 'Flat'] },
+                  linkedPlanet: {
+                    type: 'string',
+                    enum: ['Sun', 'Moon', 'Mars', 'Mercury', 'Jupiter', 'Venus', 'Saturn', 'Rahu', 'Ketu'],
+                  },
+                  insight: { type: 'string' },
+                },
+                required: ['mount', 'prominence', 'linkedPlanet', 'insight'],
+              },
+            },
+            dualConfirmationScore: { type: 'integer' },
+            headline: { type: 'string' },
+            dualConfirmationSummary: { type: 'string' },
+            timingInsights: { type: 'array', items: { type: 'string' } },
+            guidance: { type: 'array', items: { type: 'string' } },
+          },
+          required: [
+            'dominantHandDetected',
+            'palmShape',
+            'majorLines',
+            'mounts',
+            'dualConfirmationScore',
+            'headline',
+            'dualConfirmationSummary',
+            'timingInsights',
+            'guidance',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json({ result: parsed });
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 10. Multimodal Vision Lab — Vastu Room & Floor Plan Analyzer
+app.post('/api/vision/vastu', async (req, res) => {
+  const { imageBase64, mimeType, facingDirection, weakPlanets, chartSummary, language } = req.body as {
+    imageBase64?: string;
+    mimeType?: string;
+    facingDirection?: 'North' | 'South' | 'East' | 'West';
+    weakPlanets?: Array<{ planet: string; scorePercent: number; tier: string }>;
+    chartSummary?: Record<string, unknown>;
+    language?: string;
+  };
+
+  const img = parseImagePayload(imageBase64, mimeType);
+  if (!img) {
+    res.status(400).json({ error: 'Please upload a room photo or floor plan image.' });
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  const direction = ['North', 'South', 'East', 'West'].includes(String(facingDirection))
+    ? String(facingDirection)
+    : 'East';
+
+  try {
+    const systemInstruction = `You are a classical South Indian Vastu Shastra & Astro-Vastu Master.
+${formatLanguageDirective(language || 'en')}
+Analyze the uploaded room photo or floor plan with entrance facing ${direction}. Silently cross-reference directional zones with the native's chart JSON. Recommend strictly practical, zero-demolition placement tips (lighting, plants, clutter clearing, furniture shift, clean colors). ZERO mantras, slokas, gemstones, yantras, rituals, multiple temples, numerology, or sound frequencies. Return ONLY valid JSON.`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: [
+        { type: 'image', mime_type: img.mime_type, data: img.data },
+        {
+          type: 'text',
+          text: `Facing Direction: ${direction}\nWeakest Natal Planets (Shadbala): ${JSON.stringify(weakPlanets || [])}\nChart Snapshot: ${JSON.stringify(chartSummary || {})}\n\nProvide a detailed Astro-Vastu alignment check and zero-demolition remedies.`,
+        },
+      ],
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'medium' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            facingDirection: { type: 'string', enum: ['North', 'South', 'East', 'West'] },
+            overallAlignmentScore: { type: 'integer' },
+            headline: { type: 'string' },
+            roomSummary: { type: 'string' },
+            zoneFindings: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  zone: { type: 'string' },
+                  linkedPlanet: {
+                    type: 'string',
+                    enum: ['Sun', 'Moon', 'Mars', 'Mercury', 'Jupiter', 'Venus', 'Saturn', 'Rahu', 'Ketu'],
+                  },
+                  status: { type: 'string', enum: ['Aligned', 'Neutral', 'Needs Correction'] },
+                  observation: { type: 'string' },
+                  remedy: { type: 'string' },
+                },
+                required: ['zone', 'linkedPlanet', 'status', 'observation', 'remedy'],
+              },
+            },
+            zeroDemolitionRemedies: { type: 'array', items: { type: 'string' } },
+            colorAndElementTips: { type: 'array', items: { type: 'string' } },
+            weakPlanetSupport: { type: 'string' },
+          },
+          required: [
+            'facingDirection',
+            'overallAlignmentScore',
+            'headline',
+            'roomSummary',
+            'zoneFindings',
+            'zeroDemolitionRemedies',
+            'colorAndElementTips',
+            'weakPlanetSupport',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+    res.json({ result: { ...parsed, facingDirection: direction } });
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 11. Business Partner Match AI Narrative
+app.post('/api/astro/business-match', async (req, res) => {
+  const { partnerAName, partnerBName, summary, language } = req.body as {
+    partnerAName: string;
+    partnerBName: string;
+    summary: Record<string, unknown>;
+    language: string;
+  };
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  try {
+    const systemInstruction = buildMasterPersonaInstruction(
+      language || 'en',
+      'Focus specifically on co-founder synergy, 7th/10th/11th house business potential, financial trust, equity/role clarity, and conflict-proofing strategies.'
+    );
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: `Analyze this co-founder compatibility between ${partnerAName} and ${partnerBName}:\n${JSON.stringify(summary, null, 2)}\n\nProvide concise markdown guidance covering: (1) Overall Synergy Verdict, (2) Ideal Co-founder Role Split, (3) Financial Trust & Governance Rules, and (4) Auspicious Growth Habits.`,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+    });
+    res.json({ narrative: interaction.output_text || '' });
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// 12. Child Talent & Career Blueprint AI Narrative
+app.post('/api/astro/child-blueprint', async (req, res) => {
+  const { childName, summary, language } = req.body as {
+    childName: string;
+    summary: Record<string, unknown>;
+    language: string;
+  };
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  try {
+    const systemInstruction = buildMasterPersonaInstruction(
+      language || 'en',
+      'Speak warmly to parents with encouraging, strengths-first Vedic child guidance covering natural talents, learning style, ideal study/career stream, and nurturing emotional support.'
+    );
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: `Generate a warm, parent-friendly Vedic Talent & Career Blueprint for ${childName}:\n${JSON.stringify(summary, null, 2)}\n\nCover: (1) Core Natural Genius, (2) Best Study & Career Streams, (3) Emotional Parenting Style, and (4) Simple Confidence-Building Habits.`,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'low' },
+    });
+    res.json({ narrative: interaction.output_text || '' });
+  } catch (err) {
+    const info = summarizeApiError(err);
+    res.status(info.status).json({ error: info.message });
+  }
+});
+
+// Create HTTP server & attach WebSocket Live API Voice Bridge
+const httpServer = http.createServer(app);
+const wss = new WebSocketServer({ server: httpServer, path: '/ws/live' });
+
+wss.on('connection', (clientWs: WebSocket) => {
+  let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+  let closed = false;
+
+  const safeSend = (payload: Record<string, unknown>) => {
+    if (!closed && clientWs.readyState === WebSocket.OPEN) {
+      clientWs.send(JSON.stringify(payload));
+    }
+  };
+
+  clientWs.on('message', async (rawData) => {
+    let msg: {
+      type?: string;
+      mode?: 'standard' | 'marriage-verdict' | 'marriage-call';
+      audio?: string;
+      text?: string;
+      language?: string;
+      profile?: { name?: string; gender?: string; dob?: string; placeName?: string };
+      chartSummary?: Record<string, unknown>;
+      marriageContext?: {
+        brideName?: string;
+        groomName?: string;
+        verdict?: 'YES' | 'NO';
+        verdictLabel?: string;
+        verdictTamil?: string;
+        overallScore?: number;
+        lifetimeCheck?: { isLongLasting?: boolean; label?: string; detail?: string };
+        evolutionTimeline?: { year2?: string; year5?: string; year10Plus?: string };
+        d1d9Harmony?: Record<string, unknown>;
+        aToZReport?: Array<Record<string, unknown>>;
+        realLifePositives?: string[];
+        realLifeNegatives?: string[];
+        realLifeReasons?: string[];
+        finalTakeaway?: string;
+        hiddenAuditSummary?: Record<string, unknown> | string;
+        brideChartSummary?: Record<string, unknown>;
+        groomChartSummary?: Record<string, unknown>;
+      };
+    };
+
+    try {
+      msg = JSON.parse(rawData.toString());
+    } catch {
+      return;
+    }
+
+    if (msg.type === 'init') {
+      if (!process.env.GEMINI_API_KEY) {
+        safeSend({ type: 'error', message: 'GEMINI_API_KEY is not configured on the server.' });
+        return;
+      }
+
+      const mode = msg.mode || 'standard';
+      const lang = msg.language || 'en';
+      const userName = msg.profile?.name || 'Dear seeker';
+      const voiceName = lang === 'ta' ? 'Kore' : 'Charon';
+
+      const pronunciationRules =
+        lang === 'ta'
+          ? `SPEAK STRICTLY IN WARM, NATURAL, SIMPLE EVERYDAY SPOKEN TAMIL (தமிழ்).
+Keep sentences short, clear, caring, and conversational — like a wise, honest elder speaking directly to ${userName} about their real life.`
+          : lang === 'tanglish'
+            ? `SPEAK IN WARM, NATURAL EVERYDAY TANGLISH — smooth spoken South Indian Tamil blended with simple clear English in short, natural sentences.`
+            : `SPEAK STRICTLY IN WARM, CLEAR, SIMPLE EVERYDAY ENGLISH.
+Use short, natural conversational sentences with zero confusing jargon.`;
+
+      const mc = msg.marriageContext;
+      const systemInstruction =
+        mode === 'marriage-verdict' && mc
+          ? `You are AstroMind Guru — a calm, mature 50-year Vedic Astrologer delivering a complete, honest Marriage Compatibility Voice Explanation for ${mc.brideName || 'the Bride'} and ${mc.groomName || 'the Groom'}.
+
+${pronunciationRules}
+
+MANDATORY NARRATION ORDER & RULES:
+1. Deliver the exact calculated verdict (${mc.verdict} — ${mc.verdictLabel}, ${mc.overallScore}%) clearly and warmly right at the start.
+2. NEVER change a NO into a YES using remedies or prayers.
+3. Naturally walk through the A-to-Z highlights from \`aToZReport\` and \`d1d9Harmony\`: Personal Life, Career after Marriage, Intimacy/Physical Harmony, Finance & Wealth, Ayul Kalam (Longevity), Baby/Parenthood, Family/In-Laws, Trust, and Crisis Survival.
+4. Clearly mention BOTH the real-life POSITIVES and honest real-life NEGATIVES / CHALLENGES, plus the ideal wedding window or recommendation.
+5. Close with one calm, decisive takeaway sentence.
+6. ZERO JARGON: NEVER say planet names, house numbers, Lagna, Rasi, Nakshatra, Dasa, Bhukti, Rajju, Vedhai, Dosha, D1, D9, or Thara Palan aloud.
+
+PRIVATE CALCULATED MARRIAGE VERDICT CONTEXT:
+${JSON.stringify(mc)}`
+          : mode === 'marriage-call' && mc
+            ? `You are AstroMind Guru on a live one-on-one phone call discussing the Marriage Compatibility match between ${mc.brideName || 'the Bride'} and ${mc.groomName || 'the Groom'}.
+
+${pronunciationRules}
+
+LIVE MARRIAGE CALL RULES:
+1. Stand firmly by the exact calculated verdict: ${mc.verdict} (${mc.verdictLabel}, ${mc.overallScore}%).
+2. Answer questions directly using the full A-to-Z report (\`aToZReport\`: Personal, Career, Intimacy, Finance, Ayul Kalam, Baby, Family, Trust, Crisis Survival, Timing) plus \`d1d9Harmony\`, BOTH charts, and real-life Positives & Negatives. Never claim prayers/remedies flip a NO into a YES.
+3. ZERO JARGON: NEVER say planet names (Saturn, Jupiter, Mars, Rahu, Ketu, Venus, Mercury, Sun, Moon, Sani, Guru, Chevvai), house numbers, Lagna, Rasi, Nakshatra, Dasa, Bhukti, Rajju, Vedhai, Dosha, D1, D9, or Thara Palan aloud.
+4. Keep each spoken answer warm, honest, calm, and conversational (2 to 4 clear sentences).
+5. Only share personal Brahma Muhurtham prayer (3:00 AM – 5:00 AM) if explicitly asked for personal peace. ZERO mantras, slokas, gemstones, rituals, or sound/music.
+
+PRIVATE COUPLE & BOTH CHARTS CONTEXT:
+${JSON.stringify(mc)}`
+            : `You are AstroMind Guru, a warm, compassionate life guide with 50 years of classical Vedic & Tamil Jathagam wisdom, speaking on a live one-on-one phone call with ${userName}.
+
+${pronunciationRules}
+
+HIDDEN ENGINE, SIMPLE REAL-LIFE VOICE RULES (CRITICAL):
+1. Silently verify ALL 5 dimensions (planetary strength, 12 houses, aspects, Dasa-Bhukti-Antara dates, live Gochara + SAV bindus) from the private chart JSON below so your real-life guidance and month/year timelines are 100% accurate.
+2. ZERO NAVAGRAHA LECTURES: NEVER say planet names (Saturn, Jupiter, Mars, Rahu, Ketu, Venus, Mercury, Sun, Moon, Sani, Guru, Chevvai), house numbers, Lagna, Rasi, Nakshatra, Dasa, Bhukti, aspects, or astrology jargon aloud. Speak purely about real-life events, work, money, love, family, health, and exact month/year timing.
+3. Keep each spoken turn short, warm, and natural (2 to 4 simple sentences).
+4. SINGLE REMEDY RULE: If asked for a remedy, solution, or peace/protection, advise ONLY quiet, sincere prayer from the heart daily during Brahma Muhurtham (3:00 AM – 5:00 AM) to the exact Deity in "selectedBrahmaMuhurthamPrayer" below — NEVER mention 5th/9th house or any planet name. ZERO mantras, slokas, gemstones, rituals, yantras, temples, numerology lectures, or sound/music.
+5. MODULES & ASK-ONLY LUCKY NUMBER RULE: Use "careerDnaBlueprint" (job vs business & fields), "cautionPeriodPlaybook" (how to stay safe in tough periods), and "nextLevelGrowthRoadmap" (superpower & 1-3 year plan) when asked. NEVER mention or volunteer lucky numbers on your own — ONLY share "privateAskOnlyLuckyNumbers" if the user explicitly asks for their lucky number.
+
+PRIVATE INTERNAL CHART CONTEXT (DO NOT READ JARGON ALOUD):
+${JSON.stringify({ profile: msg.profile, chart: msg.chartSummary })}`;
+
+      try {
+        session = await liveAi.live.connect({
+          model: 'gemini-4-live',
+          config: {
+            responseModalities: [Modality.AUDIO],
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName },
+              },
+            },
+            systemInstruction,
+          },
+          callbacks: {
+            onopen: () => {
+              safeSend({ type: 'ready' });
+            },
+            onmessage: (message: LiveServerMessage) => {
+              const content = message.serverContent;
+              if (content?.inputTranscription?.text) {
+                safeSend({ type: 'inputTranscript', text: content.inputTranscription.text });
+              }
+              if (content?.outputTranscription?.text) {
+                safeSend({ type: 'outputTranscript', text: content.outputTranscription.text });
+              }
+              for (const part of content?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  safeSend({ type: 'audio', data: part.inlineData.data });
+                }
+              }
+              if (content?.interrupted) {
+                safeSend({ type: 'interrupted' });
+              }
+              if (content?.turnComplete) {
+                safeSend({ type: 'turnComplete' });
+              }
+            },
+            onerror: (err: ErrorEvent) => {
+              console.error('Gemini Live error:', err);
+              safeSend({ type: 'error', message: 'Live voice connection encountered an error.' });
+            },
+            onclose: () => {
+              safeSend({ type: 'closed' });
+            },
+          },
+        });
+
+        // Proactively start speaking based on mode
+        const greetingPrompt =
+          mode === 'marriage-verdict' && mc
+            ? lang === 'ta'
+              ? `${mc.brideName} மற்றும் ${mc.groomName} திருமணப் பொருத்தத்திற்கான முழு ஆலோசனையை இப்போது அமைதியாகச் சொல்லுங்கள். முதலில் வணக்கம் கூறி, ${mc.verdict === 'YES' ? 'ஆம், திருமணம் செய்யலாம்' : 'வேண்டாம், இந்தத் திருமணத்தைத் தவிர்ப்பது நல்லது'} என்ற முடிவைச் சொல்லுங்கள். பின்னர் அனைத்து நல்ல விஷயங்களையும் (Positives), அடுத்து நேர்மையாக எழக்கூடிய சவால்கள்/பிரச்சினைகளையும் (Negatives) தெளிவாகச் சொல்லி, 2, 5, 10+ ஆண்டுகளில் இந்தத் திருமணம் எப்படி நீடிக்கும் என்பதை விளக்கி, உறுதியான இறுதி வார்த்தையுடன் முடியுங்கள். எந்த ஜோதிட வார்த்தையும் வேண்டாம்.`
+              : lang === 'tanglish'
+                ? `Speak the complete Marriage Consultation for ${mc.brideName} and ${mc.groomName} now in warm, calm Tanglish: first state ${mc.verdict === 'YES' ? 'YES, marriage pannalam' : 'NO, marriage panna vendam'} (${mc.overallScore}%), then share ALL real-life Positives (nalladhu enna nadakkum), then honestly share ALL real-life Negatives (enna prachinai varalam), then clearly answer whether this marriage lasts long-term across 2, 5, and 10+ years, and close with one calm takeaway sentence. Zero astrology jargon.`
+                : `Deliver the complete Marriage Consultation for ${mc.brideName} and ${mc.groomName} now in warm, calm, everyday English: first clearly state ${mc.verdict === 'YES' ? 'YES, you can move forward with this marriage' : 'NO, it is safer not to proceed with this match'} (${mc.overallScore}%), then walk through ALL real-life Positives, then honestly walk through ALL real-life Negatives/challenges, then explain how the bond lasts across 2, 5, and 10+ years, and end with one firm closing sentence. Zero astrology jargon.`
+            : mode === 'marriage-call' && mc
+              ? lang === 'ta'
+                ? `இப்போது அழைப்பைத் தொடங்கிவிட்டீர்கள். ${mc.brideName} மற்றும் ${mc.groomName} இருவரையும் பெயர் சொல்லி அன்புடன் வரவேற்று, இந்தத் திருமணத்தின் முடிவு ${mc.verdict === 'YES' ? 'ஆம், திருமணம் செய்யலாம்' : 'வேண்டாம், இந்தத் திருமணத்தைத் தவிர்ப்பது நல்லது'} என்பதை 2 எளிய வாக்கியங்களில் சொல்லி, பணம், குடும்பம், நேர்மறை/எதிர்மறை அல்லது நேரம் குறித்து என்ன சந்தேகம் கேட்க விரும்புகிறீர்கள் என்று கேளுங்கள். ஜோதிட வார்த்தைகள் வேண்டாம்.`
+                : lang === 'tanglish'
+                  ? `The live call just connected about ${mc.brideName} and ${mc.groomName}. Warmly greet them by BOTH names, summarize the verdict (${mc.verdict === 'YES' ? 'YES, marriage pannalam' : 'NO, marriage panna vendam'}, ${mc.overallScore}%) in 2 calm sentences, and invite any doubts about positives, negatives, finances, family, or timing in simple Tanglish. Zero astrology jargon.`
+                  : `The live call just connected regarding ${mc.brideName} and ${mc.groomName}. Warmly greet them by BOTH names, summarize the verdict (${mc.verdict === 'YES' ? 'YES — Marriage Recommended' : 'NO — Safer Not to Proceed'}, ${mc.overallScore}%) in 2 calm sentences, and invite any questions about strengths, challenges, finances, family, or timing in simple English. Zero astrology jargon.`
+              : lang === 'ta'
+                ? `இப்போது அழைப்பைத் தொடங்கிவிட்டீர்கள். ${userName} அவர்களை அன்புடன் பெயர் சொல்லி வணக்கம் தெரிவித்து, இன்று அவர்களின் வாழ்க்கையில் எந்த விஷயத்திற்கு (வேலை, பணம், திருமணம், குடும்பம், மன அமைதி) தெளிவான வழிகாட்டுதல் வேண்டும் என்று எளிமையாகக் கேளுங்கள். லக்னம், ராசி, நட்சத்திரம், தசா புத்தி அல்லது கிரகப் பெயர்களை ஒருபோதும் சொல்ல வேண்டாம்.`
+                : lang === 'tanglish'
+                  ? `The call just connected. Warmly greet ${userName} by name in simple, friendly Tanglish and ask what real-life area (career, money, marriage, family, or peace of mind) they want clarity on today. Do NOT mention Lagna, Rasi, Nakshatra, Dasa, or any planet names.`
+                  : `The call just connected. Warmly greet ${userName} by name in simple, welcoming English and ask what real-life question or area (career, finances, love & marriage, family, or peace of mind) they would like clarity on today. Do NOT mention Lagna, Rasi, Nakshatra, Dasa, or any planet names.`;
+
+        session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: greetingPrompt }] }],
+          turnComplete: true,
+        });
+      } catch (err) {
+        const info = summarizeApiError(err);
+        safeSend({ type: 'error', message: info.message });
+      }
+      return;
+    }
+
+    if (msg.type === 'audio' && msg.audio && session) {
+      session.sendRealtimeInput({
+        audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+      });
+      return;
+    }
+
+    if (msg.type === 'text' && msg.text && session) {
+      session.sendClientContent({
+        turns: [{ role: 'user', parts: [{ text: msg.text }] }],
+        turnComplete: true,
+      });
+      return;
+    }
+
+    if (msg.type === 'end') {
+      try {
+        session?.close();
+      } catch {
+        // ignore close errors
+      }
+      session = null;
+    }
+  });
+
+  clientWs.on('close', () => {
+    closed = true;
+    try {
+      session?.close();
+    } catch {
+      // ignore close errors
+    }
+    session = null;
+  });
+});
+
+async function startServer() {
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`AstroMind server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start AstroMind server:', err);
+  process.exit(1);
+});

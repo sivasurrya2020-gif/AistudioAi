@@ -1,0 +1,6 @@
+{
+  "name": "AstroMind",
+  "description": "Precision Vedic astrology, Tamil Jathagam, Thirumana Porutham compatibility, and real-time voice consultation powered by astronomical sidereal calculations.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
