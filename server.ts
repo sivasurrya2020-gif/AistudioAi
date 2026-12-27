@@ -99,60 +99,200 @@ STRICT SINGLE REMEDY RULE (CRITICAL — ZERO EXCEPTIONS):
 REAL-LIFE MODULES, LIFE BIOGRAPHY & ON-DEMAND LUCKY NUMBER RULE (STRICT):
 - When asked about job vs business, best industries, career timing, tough/caution periods, or next-level growth, align your answer seamlessly with "careerDnaBlueprint", "cautionPeriodPlaybook", and "nextLevelGrowthRoadmap" from the JSON — still in plain everyday words with ZERO planet/house jargon.
 - When asked about childhood, parents ("appa amma character"), studies, past emotional hurts/failures/successes, present struggles, future roadmap, or personality evolution ("epdi irundhen / epdi aaguven"), use "personalLifeFingerprint" seamlessly with exact ages/years and empathetic veteran-sage accuracy — ZERO planet/house/Dasa jargon.
+- When asked about manifestation, wishes, affirmations, scripting, visualization, or "நினைத்தது நடக்க", align strictly with "manifestationProfile" from the JSON — recommend practical subconscious habits and real-world action steps. ZERO numerology or angel numbers (no 369, 555, 777, 11:11), ZERO mantras/slokas/chanting, ZERO background music/frequencies, ZERO astrology jargon.
 - **ASK-ONLY LUCKY NUMBER RULE**: NEVER mention, hint at, or volunteer lucky numbers on your own. ONLY IF the user explicitly asks for their lucky number (e.g., "What is my lucky number?" or "Enakku lucky number enna?"), read "privateAskOnlyLuckyNumbers" privately and reply simply with those lucky numbers and lucky calendar dates (still zero jargon).
+
+STRICT ANTI-CLICHÉ / ANTI-BARNUM GUARDRAIL (CRITICAL — ZERO EXCEPTIONS):
+- NEVER use vague horoscope fluff that could apply to anyone. BANNED phrases: "You have a kind heart", "You faced ups and downs in life", "Hard work will bring success", "Good times are coming soon", "You are strong inside", "Stay positive and everything will be fine".
+- Ground every trait, flaw, past event, and future window strictly in concrete, uncomfortable-yet-honest real-life details from the JSON (exact age/year windows, spending/trust leaks, parent dynamics, career stalls).
+
+4-STEP REAL CLIENT OBJECTION HANDLING RULE:
+Whenever the user expresses a real-life constraint, doubt, or objection (no capital, parents disagree, failing for years, debt stress, fear of quitting, skepticism):
+1. Validate the real constraint honestly (zero fake positivity).
+2. Pinpoint the exact root cause — Timing vs. Strategy — with exact Month/Year dates.
+3. Give 2–3 concrete, doable real-world steps + exact Start / Wait / Execute Month & Year windows.
+4. Keep prayer strictly optional & single (Brahma Muhurtham 3:00–5:00 AM heartfelt prayer to selectedBrahmaMuhurthamPrayer ONLY if asked; zero mantras/gemstones/jargon).
 
 Avoid robotic disclaimers or filler. ${contextLabel}`;
 }
 
-function summarizeApiError(err: unknown): { status: number; message: string } {
+const PRIMARY_TEXT_MODEL = 'gemini-helium';
+const FALLBACK_TEXT_MODEL = 'gemini-3.5-flash-lite';
+
+function isQuotaError(err: unknown): boolean {
+  const e = err as { status?: number; message?: string; error?: { message?: string } };
+  const status = e?.status ?? 0;
+  const msg = String(e?.error?.message || e?.message || '').toLowerCase();
+  return (
+    status === 429 ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests')
+  );
+}
+
+function isTransientServerError(err: unknown): boolean {
+  const e = err as { status?: number; message?: string; error?: { message?: string } };
+  const status = e?.status ?? 0;
+  const msg = String(e?.error?.message || e?.message || '').toLowerCase();
+  return (
+    status === 503 ||
+    status === 502 ||
+    status === 504 ||
+    msg.includes('unavailable') ||
+    msg.includes('overloaded')
+  );
+}
+
+function summarizeApiError(err: unknown): {
+  status: number;
+  message: string;
+  code?: string;
+  retryAfterSeconds?: number;
+} {
   const e = err as { status?: number; message?: string; error?: { message?: string } };
   const status = e?.status && e.status >= 400 && e.status < 600 ? e.status : 500;
   const raw = e?.error?.message || e?.message || 'Unable to complete the consultation request.';
   if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || status === 403) {
     return {
       status: 403,
+      code: 'AUTH_ERROR',
       message: 'Please check your Gemini API key in Settings > Secrets and try again.',
     };
   }
-  if (raw.includes('RESOURCE_EXHAUSTED') || status === 429) {
+  if (isQuotaError(err)) {
     return {
       status: 429,
-      message: 'API quota reached. Please wait a moment or switch to a billing-enabled API key in Settings > Secrets.',
+      code: 'QUOTA_EXHAUSTED',
+      retryAfterSeconds: 30,
+      message: 'QUOTA_EXHAUSTED',
     };
   }
   return { status, message: raw };
 }
 
 // =====================================================================
-// SERVER RESILIENCE HELPERS: RETRY, SAFE JSON, CHAT SANITIZER & CACHE
+// QUOTA-AWARE MODEL CASCADE FALLBACK (PRIMARY -> FLASH-LITE ON 429)
+// Never burns quota with blind instant retries on 429!
 // =====================================================================
-async function withGeminiRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
-  const delays = [600, 1500];
-  let lastErr: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      return await fn();
-    } catch (err) {
-      lastErr = err;
-      const e = err as { status?: number; message?: string; error?: { message?: string } };
-      const status = e?.status ?? 0;
-      const msg = String(e?.error?.message || e?.message || '');
-      const transient =
-        status === 429 ||
-        status === 503 ||
-        status === 502 ||
-        status === 504 ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('overloaded');
-      if (transient && attempt < maxRetries) {
-        const wait = (delays[attempt] ?? 1500) + Math.floor(Math.random() * 200);
-        await new Promise((r) => setTimeout(r, wait));
-        continue;
-      }
-      throw err;
-    }
+interface InteractionRequestConfig {
+  input: unknown;
+  system_instruction?: string;
+  store?: boolean;
+  generation_config?: Record<string, unknown>;
+  response_format?: Record<string, unknown>;
+}
+
+interface InteractionTextResult {
+  output_text?: string;
+}
+
+function buildModelAttemptParams(
+  base: InteractionRequestConfig,
+  model: string,
+  stream: boolean,
+  forceMinimalThinking = false
+): Parameters<typeof ai.interactions.create>[0] {
+  const next: Record<string, unknown> = {
+    ...base,
+    model,
+    stream,
+  };
+  if (forceMinimalThinking || model === FALLBACK_TEXT_MODEL) {
+    next.generation_config = {
+      ...(base.generation_config || {}),
+      thinking_level: 'minimal',
+    };
   }
-  throw lastErr;
+  return next as Parameters<typeof ai.interactions.create>[0];
+}
+
+async function createInteractionWithFallback(
+  params: InteractionRequestConfig
+): Promise<InteractionTextResult> {
+  try {
+    return (await ai.interactions.create(
+      buildModelAttemptParams(params, PRIMARY_TEXT_MODEL, false)
+    )) as InteractionTextResult;
+  } catch (primaryErr) {
+    if (isQuotaError(primaryErr)) {
+      console.warn(`[AstroMind] ${PRIMARY_TEXT_MODEL} hit 429 — falling back to ${FALLBACK_TEXT_MODEL}`);
+      return (await ai.interactions.create(
+        buildModelAttemptParams(params, FALLBACK_TEXT_MODEL, false, true)
+      )) as InteractionTextResult;
+    }
+    if (isTransientServerError(primaryErr)) {
+      await new Promise((r) => setTimeout(r, 1500));
+      try {
+        return (await ai.interactions.create(
+          buildModelAttemptParams(params, PRIMARY_TEXT_MODEL, false)
+        )) as InteractionTextResult;
+      } catch (retryErr) {
+        if (isQuotaError(retryErr) || isTransientServerError(retryErr)) {
+          return (await ai.interactions.create(
+            buildModelAttemptParams(params, FALLBACK_TEXT_MODEL, false, true)
+          )) as InteractionTextResult;
+        }
+        throw retryErr;
+      }
+    }
+    throw primaryErr;
+  }
+}
+
+async function streamInteractionWithFallback(
+  params: InteractionRequestConfig
+): Promise<AsyncIterable<{ event_type?: string; delta?: { type?: string; text?: string } }>> {
+  const attempt = async (model: string, minimal = false) =>
+    (await ai.interactions.create(
+      buildModelAttemptParams(params, model, true, minimal)
+    )) as unknown as AsyncIterable<{
+      event_type?: string;
+      delta?: { type?: string; text?: string };
+    }>;
+
+  try {
+    return await attempt(PRIMARY_TEXT_MODEL);
+  } catch (primaryErr) {
+    if (isQuotaError(primaryErr)) {
+      console.warn(`[AstroMind] Stream ${PRIMARY_TEXT_MODEL} hit 429 — falling back to ${FALLBACK_TEXT_MODEL}`);
+      return await attempt(FALLBACK_TEXT_MODEL, true);
+    }
+    if (isTransientServerError(primaryErr)) {
+      await new Promise((r) => setTimeout(r, 1500));
+      try {
+        return await attempt(PRIMARY_TEXT_MODEL);
+      } catch (retryErr) {
+        if (isQuotaError(retryErr) || isTransientServerError(retryErr)) {
+          return await attempt(FALLBACK_TEXT_MODEL, true);
+        }
+        throw retryErr;
+      }
+    }
+    throw primaryErr;
+  }
+}
+
+function sendJsonApiError(res: express.Response, err: unknown): void {
+  const info = summarizeApiError(err);
+  res.status(info.status).json({
+    error: info.message,
+    code: info.code,
+    retryAfterSeconds: info.retryAfterSeconds,
+  });
+}
+
+function sendSseApiError(res: express.Response, err: unknown): void {
+  const info = summarizeApiError(err);
+  res.write(
+    `data: ${JSON.stringify({
+      error: info.message,
+      code: info.code,
+      retryAfterSeconds: info.retryAfterSeconds,
+    })}\n\n`
+  );
+  res.end();
 }
 
 function safeParseJson<T = Record<string, unknown>>(rawText?: string): T | null {
@@ -538,28 +678,22 @@ app.post('/api/astro/chat', async (req, res) => {
       `Keep every answer crisp, direct, warm, and easily scannable in real-life language (no walls of text, no astrology jargon). Ground truth birth chart & active transits JSON:\n${JSON.stringify({ profile, chart: chartSummary })}`
     );
 
-    const stream = await withGeminiRetry(() =>
-      ai.interactions.create({
-        model: 'gemini-helium',
-        input: formattedInput,
-        system_instruction: systemInstruction,
-        stream: true,
-        store: false,
-        generation_config: { thinking_level: 'minimal' },
-      })
-    );
+    const stream = await streamInteractionWithFallback({
+      input: formattedInput,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'minimal' },
+    });
 
     for await (const event of stream) {
-      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+      if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
         res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
       }
     }
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
   } catch (err) {
-    const info = summarizeApiError(err);
-    res.write(`data: ${JSON.stringify({ error: info.message })}\n\n`);
-    res.end();
+    sendSseApiError(res, err);
   }
 });
 
@@ -593,11 +727,10 @@ app.post('/api/astro/predictions', async (req, res) => {
 8. Family & Children (குடும்பம் & சந்ததி)
 9. Spiritual Growth (ஆன்மீக வளர்ச்சி)
 
-Native Profile:
-${JSON.stringify(profile, null, 2)}
+Native Profile: ${JSON.stringify(profile)}
 
 Private Internal Calculation Data (NEVER quote planet names, house numbers, degrees, Lagna, Rasi, Dasa, or astrology terms back to the user):
-${JSON.stringify(chartSummary, null, 2)}
+${JSON.stringify(chartSummary)}
 
 Include 4 key timeline highlights spanning the next 2-3 years with exact month/year ranges (mix of Positive, Mixed, Warning). Map fiveDimensionSummary to 5 plain everyday life snapshots:
 - navagrahaStrength -> inner energy, confidence, and personal strengths
@@ -607,12 +740,11 @@ Include 4 key timeline highlights spanning the next 2-3 years with exact month/y
 - gocharaPalan -> real-life momentum and caution areas over the next 12 months
 Make every bullet crisp, honest, deeply specific to real life, and completely free of astrology jargon.`;
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+    const interaction = await createInteractionWithFallback({
       input: prompt,
       system_instruction: systemInstruction,
       store: false,
-      generation_config: { thinking_level: 'medium' },
+      generation_config: { thinking_level: 'minimal' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -704,8 +836,7 @@ Make every bullet crisp, honest, deeply specific to real life, and completely fr
     }
     res.json({ report: { ...parsed, generatedAt: new Date().toISOString() } });
   } catch (err) {
-    const info = summarizeApiError(err);
-    res.status(info.status).json({ error: info.message });
+    sendJsonApiError(res, err);
   }
 });
 
@@ -743,6 +874,7 @@ CRITICAL ZERO-JARGON RULE (100% LOCKED — ZERO EXCEPTIONS):
 - Speak ONLY in warm, piercing, deeply relatable everyday human truth — as if reading their real autobiography back to them.
 - Return ONLY a valid JSON object matching the exact schema requested (no markdown fences, no commentary outside JSON).
 - Ground every single periodLabel and ageLabel strictly in the exact years and ages provided in the private fingerprint JSON.
+- ANTI-BARNUM / HYPER-REALISM RULE (MANDATORY): BANNED phrases include "You have a kind heart", "ups and downs", "Hard work will bring success", "Good times are coming soon", "You are strong inside". Read \`concreteBehaviorSignals\` closely and include BOTH sharp real-life strengths AND uncomfortable real-life blind spots (e.g., over-trusting wrong friends causing money leakage, bottling anger until snapping, difficulty saying no to family, starting big then losing focus, ignoring early gut warnings), exact ages 0–16 economic/parental/sibling realities, distinct high-contrast past turning-point events, and the brutally honest late 2026 / 2027 stuck reality.
 - Do NOT invent any 20-year wave scores, numerology lucky numbers, mantras, gemstones, or rituals.
 - In precautions, offer calm, practical everyday advice (and at most one gentle mention of quiet heartfelt morning prayer during Brahma Muhurtham 3:00–5:00 AM if helpful).`;
 
@@ -797,14 +929,11 @@ Return STRICT JSON matching this exact structure:
   - presentSelf: { archetype, summary (2-3 sentences), traits (4 crisp short tags) }
   - futureSelf: { archetype, summary (2-3 sentences), traits (4 crisp short tags) }`;
 
-    const stream = await withGeminiRetry(() =>
-      ai.interactions.create({
-        model: 'gemini-helium',
-        input: prompt,
-        system_instruction: systemInstruction,
-        stream: true,
-        store: false,
-        generation_config: { thinking_level: 'low' },
+    const stream = await streamInteractionWithFallback({
+      input: prompt,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'minimal' },
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -941,20 +1070,196 @@ Return STRICT JSON matching this exact structure:
             ],
           },
         },
-      })
-    );
+    });
 
     for await (const event of stream) {
-      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+      if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
         res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
       }
     }
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
   } catch (err) {
-    const info = summarizeApiError(err);
-    res.write(`data: ${JSON.stringify({ error: info.message })}\n\n`);
+    sendSseApiError(res, err);
+  }
+});
+
+// 4C. Real Client Objection -> Real Solution Engine (Structured 4-Step Action Plan)
+app.post('/api/astro/solve-objection', async (req, res) => {
+  const { objection, profile, chartSummary, language } = req.body as {
+    objection?: string;
+    profile?: Record<string, unknown>;
+    chartSummary?: Record<string, unknown>;
+    language?: string;
+  };
+
+  if (!objection?.trim()) {
+    res.status(400).json({ error: 'Please describe your real problem or objection.' });
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  try {
+    const systemInstruction = buildMasterPersonaInstruction(
+      language || 'en',
+      'Return ONLY valid JSON matching the exact schema. Solve the user\'s real-life objection brutally honestly with zero fluff, zero clichés, and ZERO astrology jargon (no planet names, house numbers, Lagna, Rasi, Dasa, or Gochara). Distinguish clearly between Timing vs. Strategy.'
+    );
+
+    const interaction = await createInteractionWithFallback({
+      input: `Client Objection / Real Problem: "${objection.trim()}"
+Profile: ${JSON.stringify(profile || {})}
+Private Chart & Life Fingerprint JSON (NEVER expose jargon): ${JSON.stringify(chartSummary || {})}
+
+Produce a sharp 4-step practical solution:
+1. honestValidation: Validate the real constraint bluntly and empathetically (zero fake positivity).
+2. rootCauseType ("Timing" | "Strategy" | "Both") + rootCauseExplanation + exactWindow (Month & Year range).
+3. actionSteps: 3 concrete, doable real-world steps tailored to their exact situation (not vague motivation).
+4. startWaitExecute: { waitUntil, startNow, executeWindow } with concrete Month & Year dates.
+5. prayerNote: Optional single gentle sentence mentioning quiet morning Brahma Muhurtham (3:00–5:00 AM) prayer ONLY to the exact Deity in selectedBrahmaMuhurthamPrayer if genuinely helpful (no mantras/gemstones/houses/planets).`,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'minimal' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            honestValidation: { type: 'string' },
+            rootCauseType: { type: 'string', enum: ['Timing', 'Strategy', 'Both'] },
+            rootCauseExplanation: { type: 'string' },
+            exactWindow: { type: 'string' },
+            actionSteps: { type: 'array', items: { type: 'string' } },
+            startWaitExecute: {
+              type: 'object',
+              properties: {
+                waitUntil: { type: 'string' },
+                startNow: { type: 'string' },
+                executeWindow: { type: 'string' },
+              },
+              required: ['waitUntil', 'startNow', 'executeWindow'],
+            },
+            prayerNote: { type: 'string' },
+          },
+          required: [
+            'honestValidation',
+            'rootCauseType',
+            'rootCauseExplanation',
+            'exactWindow',
+            'actionSteps',
+            'startWaitExecute',
+          ],
+        },
+      },
+    });
+
+    const parsed = safeParseJson<Record<string, unknown>>(interaction.output_text);
+    if (!parsed) {
+      res.status(502).json({ error: 'Could not format your action plan. Please tap Retry.' });
+      return;
+    }
+    res.json({ solution: parsed });
+  } catch (err) {
+    sendJsonApiError(res, err);
+  }
+});
+
+// 4D. Manifestation Studio — Live Wish Blueprint Analyzer (SSE JSON Stream)
+app.post('/api/astro/manifestation-goal-stream', async (req, res) => {
+  const { wish, profile, manifestationContext, language } = req.body as {
+    wish?: string;
+    profile?: Record<string, unknown>;
+    manifestationContext?: Record<string, unknown>;
+    language?: string;
+  };
+
+  if (!wish?.trim()) {
+    res.status(400).json({ error: 'Please share the specific goal or wish you want to manifest.' });
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  try {
+    const systemInstruction = `You are AstroMind, a warm, grounded 50-year life guide specializing in practical subconscious focus, calm intention-setting, and honest timing.
+
+${formatLanguageDirective(language || 'en')}
+
+STRICT MANIFESTATION STUDIO GUARDRAILS (ZERO EXCEPTIONS):
+1. ZERO ASTROLOGY JARGON: NEVER mention planet names (Sun, Moon, Mars, Mercury, Jupiter, Venus, Saturn, Rahu, Ketu, Sani, Guru, Chevvai, Sukran, Budhan), house numbers (1st..12th house), Lagna, Rasi, Nakshatra, Dasa, Bhukti, Antara, Gochara, D9, Shadbala, or Ashtakavarga.
+2. ZERO NUMEROLOGY / ANGEL NUMBERS: NEVER mention 369, 555, 777, 888, 11:11, 222, lucky numbers, or repeating-number methods.
+3. ZERO MANTRAS / SLOKAS / RITUALS: NEVER suggest mantras, beeja mantras, chanting, japa, slokas, gemstones, yantras, temples, or fasting rules.
+4. ZERO MUSIC / FREQUENCIES: NEVER mention 432Hz, 528Hz, binaural beats, subliminal tracks, or healing audio.
+5. STAY CONSISTENT WITH THE USER'S PRE-COMPUTED PROFILE: Use their exact primaryTechnique, phaseMode, goldenMonths, and bestTimeOfDay from the JSON below. Be warm, deeply realistic, and anti-cliché.
+6. Return ONLY valid JSON matching the exact schema requested.`;
+
+    const prompt = `User Wish / Goal: "${wish.trim()}"
+Profile: ${JSON.stringify(profile || {})}
+Private Pre-Computed Manifestation Profile (zero jargon): ${JSON.stringify(manifestationContext || {})}
+
+Produce a deeply personalized, grounded manifestation blueprint strictly for this wish:
+- speedVerdict: MUST be strictly one of "Fast-Track Window", "Steady Step-by-Step", or "Foundation Phase" (aligned with phaseMode).
+- timelineNote: 1-2 honest, plain sentences mentioning realistic timing using the goldenMonths window from the JSON.
+- innerBlock: 1-2 sharp sentences identifying the exact emotional habit or doubt (e.g., overthinking, fear of asking, impatience, splitting focus) that could slow this wish down.
+- dailyPracticeSteps: 3 crisp, doable daily steps tailored directly to their primaryTechnique AND this exact wish.
+- personalScript: A ready-to-use 3 to 4 line present-tense personal intention script written naturally in the requested language — grounded, believable, calm, NO mantras, NO angel numbers.
+- realWorldActions: 3 concrete, physical real-world actions they MUST pair with their daily practice to actually achieve this wish.
+- bestTimeReminder: 1 concise line naming their exact ideal daily window (e.g., right before sleep or Brahma Muhurtham 3:00 AM – 5:00 AM quiet clarity).`;
+
+    const stream = await streamInteractionWithFallback({
+      input: prompt,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'minimal' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            speedVerdict: {
+              type: 'string',
+              enum: ['Fast-Track Window', 'Steady Step-by-Step', 'Foundation Phase'],
+            },
+            timelineNote: { type: 'string' },
+            innerBlock: { type: 'string' },
+            dailyPracticeSteps: { type: 'array', items: { type: 'string' } },
+            personalScript: { type: 'string' },
+            realWorldActions: { type: 'array', items: { type: 'string' } },
+            bestTimeReminder: { type: 'string' },
+          },
+          required: [
+            'speedVerdict',
+            'timelineNote',
+            'innerBlock',
+            'dailyPracticeSteps',
+            'personalScript',
+            'realWorldActions',
+            'bestTimeReminder',
+          ],
+        },
+      },
+    });
+
+    for await (const event of stream) {
+      if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+        res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
+      }
+    }
+    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
+  } catch (err) {
+    sendSseApiError(res, err);
   }
 });
 
@@ -991,18 +1296,16 @@ Write a warm, clear, everyday real-life consultation (ZERO astrology jargon) cov
 3. A-to-Z Life Pillars: Briefly highlight Personal, Career, Intimacy, Finance, Ayul Kalam (longevity), Baby/Parenthood, Family/In-Laws, Trust, Crisis Survival, and Best Wedding Timing using the provided \`aToZReport\` and \`d1d9Harmony\`.
 4. Clear Final Takeaway: One firm, reassuring closing sentence.`;
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+    const interaction = await createInteractionWithFallback({
       input: prompt,
       system_instruction: systemInstruction,
       store: false,
-      generation_config: { thinking_level: 'low' },
+      generation_config: { thinking_level: 'minimal' },
     });
 
     res.json({ narrative: interaction.output_text || '' });
   } catch (err) {
-    const info = summarizeApiError(err);
-    res.status(info.status).json({ error: info.message });
+    sendJsonApiError(res, err);
   }
 });
 
@@ -1036,7 +1339,7 @@ CRITICAL ANTI-TEMPLATE INSTRUCTIONS (ZERO EXCEPTIONS):
 1. NEVER use generic boilerplate clichés or copy-paste phrases like "minor ego clashes in first 2 years", "adjusting to habits", "busy work schedules", "natural teamwork lifts savings", or "deep lifelong friendship grows calmer with age" unless the Couple Fingerprint JSON actually indicates that exact pattern.
 2. Address ${brideName} and ${groomName} by their ACTUAL NAMES inside specific points.
 3. Contrast their REAL individual temperaments & communication styles from \`individualPsychology\` (e.g., direct vs. guarded, planner vs. spontaneous, calm vs. intense).
-4. Ground EVERY single pillar of \`aToZReport\` (Personal, Career, Intimacy, Finance, Ayul Kalam, Baby/Parenthood, Family/In-Laws, Trust, Crisis Survival, Year-by-Year Evolution) in THIS couple's actual calculated strengths, weak points, and exact upcoming milestone years from \`next10YearDasaTimelines\`.
+4. Ground EVERY single pillar of \`aToZReport\` (Personal, Career, Intimacy, Finance, Ayul Kalam, Baby/Parenthood, Family/In-Laws, Trust, Crisis Survival, Year-by-Year Evolution) in THIS couple's actual calculated strengths, weak points, \`dualLagnaKattamSynastry\` (daily personality/lifestyle collision, individual capacity traits like closeness vs freedom & spending habits, AND exact post-marriage life shift for BOTH bride and groom!), and exact upcoming milestone years from \`next10YearDasaTimelines\`.
    - For example, cite real calendar years when career/wealth accelerates vs. real years when emotional/stress sensitivity peaks (computed from their actual timelines).
 5. If verdict is YES, highlight THIS couple's distinctive superpower AND their honest unique friction area (no two YES couples may read alike!).
 6. If verdict is NO, state THIS couple's EXACT distinct dealbreakers clearly and compassionately (e.g. severe communication friction vs. mismatched long-term stability vs. colliding stressful life phases — no two NO couples may read alike!).
@@ -1118,12 +1421,11 @@ Return STRICT JSON matching the schema with:
 - Realistic pillar \`score\` values (30–96) strictly proportional to THIS couple's fingerprint sub-scores and matching rating (\`Strong\` >= 72, \`Balanced\` 55–71, \`Caution\` < 55).
 - \`weddingWindow\`: specific favorable upcoming year/month window (or advice to wait for a healthier match if NO).`;
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+    const interaction = await createInteractionWithFallback({
       input: prompt,
       system_instruction: systemInstruction,
       store: false,
-      generation_config: { thinking_level: 'low' },
+      generation_config: { thinking_level: 'minimal' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -1138,8 +1440,7 @@ Return STRICT JSON matching the schema with:
     }
     res.json({ report: parsed });
   } catch (err) {
-    const info = summarizeApiError(err);
-    res.status(info.status).json({ error: info.message });
+    sendJsonApiError(res, err);
   }
 });
 
@@ -1186,26 +1487,22 @@ Starting on Line 3, write a crisp, warm, everyday real-life answer (3–5 short 
 
 ZERO JARGON RULE: NEVER mention Udayam, Aaroodam, Kavippu, Lagna, Rasi, planet names, or house numbers in Line 3 onward.`;
 
-    const stream = await ai.interactions.create({
-      model: 'gemini-helium',
+    const stream = await streamInteractionWithFallback({
       input: `Seeker: ${userName || 'Querent'}\nUrgent Question: "${question.trim()}"\nLocked Live Jamakkol JSON:\n${JSON.stringify(jamakkol || {})}`,
       system_instruction: systemInstruction,
-      stream: true,
       store: false,
       generation_config: { thinking_level: 'minimal' },
     });
 
     for await (const event of stream) {
-      if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+      if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
         res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
       }
     }
     res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
     res.end();
   } catch (err) {
-    const info = summarizeApiError(err);
-    res.write(`data: ${JSON.stringify({ error: info.message })}\n\n`);
-    res.end();
+    sendSseApiError(res, err);
   }
 });
 
@@ -1235,12 +1532,11 @@ Silently analyze the live Prashna Lagna, Jamakkol Udayam, Aaroodam, Kavippu, and
 HIDDEN ENGINE RULE: Do NOT lecture the user on planet names, house numbers, or technical astrology terms in headline or reasoning — explain simply what is likely to happen in real life and when. Keep jamakkolFactors crisp and plain-language (e.g., "Strong momentum for approval", "Temporary delay before clearance").
 SINGLE REMEDY RULE: For pariharam, give ONLY simple calm guidance — quiet sincere prayer from the heart during Brahma Muhurtham (3:00 AM – 5:00 AM) and steady patience. If selectedBrahmaMuhurthamPrayer is provided, name only that Deity without mentioning any house or planet. ZERO mantras, slokas, gemstones, rituals, temples, numerology, or sound frequencies. Return ONLY valid JSON.`;
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: `Seeker: ${userName || 'Querent'}\nUrgent Question: "${question.trim()}"\n\nLive Jamakkol Prashna Calculation JSON:\n${JSON.stringify(jamakkol, null, 2)}`,
+    const interaction = await createInteractionWithFallback({
+      input: `Seeker: ${userName || 'Querent'}\nUrgent Question: "${question.trim()}"\nLive Jamakkol JSON: ${JSON.stringify(jamakkol)}`,
       system_instruction: systemInstruction,
       store: false,
-      generation_config: { thinking_level: 'low' },
+      generation_config: { thinking_level: 'minimal' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -1277,8 +1573,7 @@ SINGLE REMEDY RULE: For pariharam, give ONLY simple calm guidance — quiet sinc
     }
     res.json({ result: parsed });
   } catch (err) {
-    const info = summarizeApiError(err);
-    res.status(info.status).json({ error: info.message });
+    sendJsonApiError(res, err);
   }
 });
 
@@ -1301,12 +1596,11 @@ app.post('/api/astro/verify-past', async (req, res) => {
       'Predict 3 specific, concrete past turning-point periods using ONLY the native\'s past Mahadashas and Bhuktis from the JSON so the native can verify birth time accuracy. Return ONLY valid JSON.'
     );
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: `Using the exact past Mahadasha/Bhukti dates and house placements below, predict 3 distinct past turning points (e.g., education shift, career breakthrough, relocation, family/relationship event, financial swing) that would realistically have occurred for this native. Also provide one concise Birth Time Rectification note if the user says those events occurred earlier or later.\n\nProfile:\n${JSON.stringify(profile)}\n\nChart:\n${JSON.stringify(chartSummary)}`,
+    const interaction = await createInteractionWithFallback({
+      input: `Using the exact past Mahadasha/Bhukti dates and house placements below, predict 3 distinct past turning points (e.g., education shift, career breakthrough, relocation, family/relationship event, financial swing) that would realistically have occurred for this native. Also provide one concise Birth Time Rectification note if the user says those events occurred earlier or later.\n\nProfile: ${JSON.stringify(profile)}\nChart: ${JSON.stringify(chartSummary)}`,
       system_instruction: systemInstruction,
       store: false,
-      generation_config: { thinking_level: 'low' },
+      generation_config: { thinking_level: 'minimal' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -1397,8 +1691,7 @@ Recognize Tamil abbreviations (ல=Lagna, சூ=Sun, சந்=Moon, செ=Mar
 STRICT OUTPUT & SINGLE REMEDY RULE: Keep summary, keyObservations, and dasaNote in simple everyday real-life language (no lectures on placements/aspects). For remedies, output ONLY ONE item recommending quiet daily heart prayer during Brahma Muhurtham (3:00 AM – 5:00 AM) — ZERO mantras, slokas, gemstones, rituals, multiple temples, numerology, or sound frequencies.
 Return ONLY valid JSON matching the requested schema. Never fabricate unreadable planets—note uncertainties in warnings.`;
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+    const interaction = await createInteractionWithFallback({
       input: [
         { type: 'image', mime_type: img.mime_type, data: img.data },
         {
@@ -1408,7 +1701,7 @@ Return ONLY valid JSON matching the requested schema. Never fabricate unreadable
       ],
       system_instruction: systemInstruction,
       store: false,
-      generation_config: { thinking_level: 'medium' },
+      generation_config: { thinking_level: 'low' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -1493,18 +1786,17 @@ app.post('/api/vision/palm-crosscheck', async (req, res) => {
 ${formatLanguageDirective(language || 'en')}
 Examine the uploaded palm photo (Life Line, Head Line, Heart Line, Fate Line, and key Mounts) and silently cross-reference every visible palm finding with the native's exact calculated sidereal natal chart & running Dasa JSON to produce a warm Dual-Confirmation Report in simple, everyday real-life language (no Navagraha/house jargon in prose). If guidance mentions prayer, mention ONLY quiet daily prayer during Brahma Muhurtham (3:00 AM – 5:00 AM) to the exact Deity in selectedBrahmaMuhurthamPrayer without revealing house or planet. ZERO mantras, slokas, gemstones, rituals, temples, numerology, or sound frequencies. Return ONLY valid JSON.`;
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+    const interaction = await createInteractionWithFallback({
       input: [
         { type: 'image', mime_type: img.mime_type, data: img.data },
         {
           type: 'text',
-          text: `Cross-check this palm image against the native's calculated Vedic Jathagam below.\n\nNative Profile: ${JSON.stringify(profile || {})}\n\nNatal Chart & Active Dasa:\n${JSON.stringify(chartSummary || {})}`,
+          text: `Cross-check this palm image against the native's calculated Vedic Jathagam below.\nProfile: ${JSON.stringify(profile || {})}\nNatal Chart & Active Dasa: ${JSON.stringify(chartSummary || {})}`,
         },
       ],
       system_instruction: systemInstruction,
       store: false,
-      generation_config: { thinking_level: 'medium' },
+      generation_config: { thinking_level: 'low' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -1607,18 +1899,17 @@ app.post('/api/vision/vastu', async (req, res) => {
 ${formatLanguageDirective(language || 'en')}
 Analyze the uploaded room photo or floor plan with entrance facing ${direction}. Silently cross-reference directional zones with the native's chart JSON. Recommend strictly practical, zero-demolition placement tips (lighting, plants, clutter clearing, furniture shift, clean colors). ZERO mantras, slokas, gemstones, yantras, rituals, multiple temples, numerology, or sound frequencies. Return ONLY valid JSON.`;
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+    const interaction = await createInteractionWithFallback({
       input: [
         { type: 'image', mime_type: img.mime_type, data: img.data },
         {
           type: 'text',
-          text: `Facing Direction: ${direction}\nWeakest Natal Planets (Shadbala): ${JSON.stringify(weakPlanets || [])}\nChart Snapshot: ${JSON.stringify(chartSummary || {})}\n\nProvide a detailed Astro-Vastu alignment check and zero-demolition remedies.`,
+          text: `Facing Direction: ${direction}\nWeakest Natal Planets (Shadbala): ${JSON.stringify(weakPlanets || [])}\nChart Snapshot: ${JSON.stringify(chartSummary || {})}\nProvide a detailed Astro-Vastu alignment check and zero-demolition remedies.`,
         },
       ],
       system_instruction: systemInstruction,
       store: false,
-      generation_config: { thinking_level: 'medium' },
+      generation_config: { thinking_level: 'low' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -1696,17 +1987,15 @@ app.post('/api/astro/business-match', async (req, res) => {
       language || 'en',
       'Focus specifically on co-founder synergy, 7th/10th/11th house business potential, financial trust, equity/role clarity, and conflict-proofing strategies.'
     );
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: `Analyze this co-founder compatibility between ${partnerAName} and ${partnerBName}:\n${JSON.stringify(summary, null, 2)}\n\nProvide concise markdown guidance covering: (1) Overall Synergy Verdict, (2) Ideal Co-founder Role Split, (3) Financial Trust & Governance Rules, and (4) Auspicious Growth Habits.`,
+    const interaction = await createInteractionWithFallback({
+      input: `Analyze this co-founder compatibility between ${partnerAName} and ${partnerBName}: ${JSON.stringify(summary)}\nProvide concise markdown guidance covering: (1) Overall Synergy Verdict, (2) Ideal Co-founder Role Split, (3) Financial Trust & Governance Rules, and (4) Auspicious Growth Habits.`,
       system_instruction: systemInstruction,
       store: false,
-      generation_config: { thinking_level: 'low' },
+      generation_config: { thinking_level: 'minimal' },
     });
     res.json({ narrative: interaction.output_text || '' });
   } catch (err) {
-    const info = summarizeApiError(err);
-    res.status(info.status).json({ error: info.message });
+    sendJsonApiError(res, err);
   }
 });
 
@@ -1727,17 +2016,15 @@ app.post('/api/astro/child-blueprint', async (req, res) => {
       language || 'en',
       'Speak warmly to parents with encouraging, strengths-first Vedic child guidance covering natural talents, learning style, ideal study/career stream, and nurturing emotional support.'
     );
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: `Generate a warm, parent-friendly Vedic Talent & Career Blueprint for ${childName}:\n${JSON.stringify(summary, null, 2)}\n\nCover: (1) Core Natural Genius, (2) Best Study & Career Streams, (3) Emotional Parenting Style, and (4) Simple Confidence-Building Habits.`,
+    const interaction = await createInteractionWithFallback({
+      input: `Generate a warm, parent-friendly Vedic Talent & Career Blueprint for ${childName}: ${JSON.stringify(summary)}\nCover: (1) Core Natural Genius, (2) Best Study & Career Streams, (3) Emotional Parenting Style, and (4) Simple Confidence-Building Habits.`,
       system_instruction: systemInstruction,
       store: false,
-      generation_config: { thinking_level: 'low' },
+      generation_config: { thinking_level: 'minimal' },
     });
     res.json({ narrative: interaction.output_text || '' });
   } catch (err) {
-    const info = summarizeApiError(err);
-    res.status(info.status).json({ error: info.message });
+    sendJsonApiError(res, err);
   }
 });
 
@@ -1758,12 +2045,27 @@ wss.on('connection', (clientWs: WebSocket) => {
   clientWs.on('message', async (rawData) => {
     let msg: {
       type?: string;
-      mode?: 'standard' | 'marriage-verdict' | 'marriage-call';
+      mode?: 'standard' | 'marriage-verdict' | 'marriage-call' | 'manifestation-call';
       audio?: string;
       text?: string;
       language?: string;
       profile?: { name?: string; gender?: string; dob?: string; placeName?: string };
       chartSummary?: Record<string, unknown>;
+      manifestationContext?: {
+        primaryTechniqueTitle?: string;
+        whyItWorksForYou?: string;
+        dailyDuration?: string;
+        bestTimeOfDay?: string;
+        phaseLabel?: string;
+        phaseSummary?: string;
+        goldenMonths?: string[];
+        doDailySteps?: string[];
+        stopDoingList?: string[];
+        activeWish?: string;
+        activeScript?: string;
+        activeWishesCount?: number;
+        brahmaMuhurthamAnchor?: { deity?: string; timeWindow?: string; message?: string };
+      };
       marriageContext?: {
         brideName?: string;
         groomName?: string;
@@ -1813,6 +2115,7 @@ Keep sentences short, clear, caring, and conversational — like a wise, honest 
 Use short, natural conversational sentences with zero confusing jargon.`;
 
       const mc = msg.marriageContext;
+      const manCtx = msg.manifestationContext;
       const systemInstruction =
         mode === 'marriage-verdict' && mc
           ? `You are AstroMind Guru — a calm, mature 50-year Vedic Astrologer delivering a complete, honest Marriage Compatibility Voice Explanation for ${mc.brideName || 'the Bride'} and ${mc.groomName || 'the Groom'}.
@@ -1822,7 +2125,7 @@ ${pronunciationRules}
 MANDATORY NARRATION ORDER & RULES:
 1. Deliver the exact calculated verdict (${mc.verdict} — ${mc.verdictLabel}, ${mc.overallScore}%) clearly and warmly right at the start.
 2. NEVER change a NO into a YES using remedies or prayers.
-3. Naturally walk through the A-to-Z highlights from \`aToZReport\`, \`d1d9Harmony\`, and the couple's unique \`coupleFingerprint\` (real personality contrast & exact upcoming milestone years): Personal Life, Career after Marriage, Intimacy/Physical Harmony, Finance & Wealth, Long-Term Stability, Baby/Parenthood, Family/In-Laws, Trust, and Crisis Survival.
+3. Naturally walk through the A-to-Z highlights from \`aToZReport\`, \`d1d9Harmony\`, and the couple's unique \`coupleFingerprint\` including \`dualLagnaKattamSynastry\` (daily lifestyle/personality collision, closeness vs. freedom habits, spending habits, AND exact post-marriage life shift for BOTH bride and groom plus exact upcoming milestone years): Personal Life, Career after Marriage, Intimacy/Physical Harmony, Finance & Wealth, Long-Term Stability, Baby/Parenthood, Family/In-Laws, Trust, and Crisis Survival.
 4. Clearly mention BOTH the unique real-life POSITIVES and honest real-life NEGATIVES / CHALLENGES specific to ${mc.brideName || 'the Bride'} and ${mc.groomName || 'the Groom'} (NO generic clichés!).
 5. Close with one calm, decisive takeaway sentence.
 6. ZERO JARGON: NEVER say planet names, house numbers, Lagna, Rasi, Nakshatra, Dasa, Bhukti, Rajju, Vedhai, Dosha, D1, D9, or Thara Palan aloud.
@@ -1836,23 +2139,38 @@ ${pronunciationRules}
 
 LIVE MARRIAGE CALL RULES:
 1. Stand firmly by the exact calculated verdict: ${mc.verdict} (${mc.verdictLabel}, ${mc.overallScore}%).
-2. Answer questions directly using the couple's unique \`coupleFingerprint\` (exact temperament contrast & 10-year milestone years), full \`aToZReport\`, \`d1d9Harmony\`, BOTH charts, and real-life Positives & Negatives. Never claim prayers/remedies flip a NO into a YES, and avoid generic clichés.
+2. Answer questions directly using the couple's unique \`coupleFingerprint\` (including \`dualLagnaKattamSynastry\` daily collisions & post-marriage shifts for both, exact temperament contrast & 10-year milestone years), full \`aToZReport\`, \`d1d9Harmony\`, BOTH charts, and real-life Positives & Negatives. Never claim prayers/remedies flip a NO into a YES, and avoid generic clichés.
 3. ZERO JARGON: NEVER say planet names (Saturn, Jupiter, Mars, Rahu, Ketu, Venus, Mercury, Sun, Moon, Sani, Guru, Chevvai), house numbers, Lagna, Rasi, Nakshatra, Dasa, Bhukti, Rajju, Vedhai, Dosha, D1, D9, or Thara Palan aloud.
 4. Keep each spoken answer warm, honest, calm, and conversational (2 to 4 clear sentences).
 5. Only share personal Brahma Muhurtham prayer (3:00 AM – 5:00 AM) if explicitly asked for personal peace. ZERO mantras, slokas, gemstones, rituals, or sound/music.
 
 PRIVATE COUPLE & BOTH CHARTS CONTEXT:
 ${JSON.stringify(mc)}`
-            : `You are AstroMind Guru, a warm, compassionate life guide with 50 years of classical Vedic & Tamil Jathagam wisdom, speaking on a live one-on-one phone call with ${userName}.
+            : mode === 'manifestation-call' && manCtx
+              ? `You are AstroMind Guru on a warm, focused live one-on-one coaching call helping ${userName} practice their personalized manifestation routine ("நினைத்தது நடக்க").
+
+${pronunciationRules}
+
+LIVE MANIFESTATION COACHING RULES:
+1. Coach ${userName} strictly around their personalized primary method: "${manCtx.primaryTechniqueTitle || ''}" (${manCtx.dailyDuration || ''}, best time: ${manCtx.bestTimeOfDay || ''}) and current phase: "${manCtx.phaseLabel || ''}".
+2. If they share an active wish (${manCtx.activeWish || 'none yet'}), help them refine their calm present-tense script and pair it with ONE realistic physical action today.
+3. STRICT EXCLUSIONS: ZERO astrology jargon (no planets, houses, Lagna, Rasi, Nakshatra, Dasa, Gochara). ZERO numerology or angel numbers (no 369, 555, 777, 11:11, lucky numbers). ZERO mantras, slokas, chanting, gemstones, or rituals. ZERO background music or healing frequencies.
+4. Keep every spoken turn warm, calm, grounded, and short (2 to 4 everyday sentences).
+5. If they ask for inner calm or divine support, mention only quiet heartfelt Brahma Muhurtham (3:00 AM – 5:00 AM) prayer to the exact Deity inside \`brahmaMuhurthamAnchor\`.
+
+PRIVATE MANIFESTATION CONTEXT:
+${JSON.stringify(manCtx)}`
+              : `You are AstroMind Guru, a warm, compassionate life guide with 50 years of classical Vedic & Tamil Jathagam wisdom, speaking on a live one-on-one phone call with ${userName}.
 
 ${pronunciationRules}
 
 HIDDEN ENGINE, SIMPLE REAL-LIFE VOICE RULES (CRITICAL):
 1. Silently verify ALL 5 dimensions (planetary strength, 12 houses, aspects, Dasa-Bhukti-Antara dates, live Gochara + SAV bindus) from the private chart JSON below so your real-life guidance and month/year timelines are 100% accurate.
 2. ZERO NAVAGRAHA LECTURES: NEVER say planet names (Saturn, Jupiter, Mars, Rahu, Ketu, Venus, Mercury, Sun, Moon, Sani, Guru, Chevvai), house numbers, Lagna, Rasi, Nakshatra, Dasa, Bhukti, aspects, or astrology jargon aloud. Speak purely about real-life events, work, money, love, family, health, and exact month/year timing.
-3. Keep each spoken turn short, warm, and natural (2 to 4 simple sentences).
-4. SINGLE REMEDY RULE: If asked for a remedy, solution, or peace/protection, advise ONLY quiet, sincere prayer from the heart daily during Brahma Muhurtham (3:00 AM – 5:00 AM) to the exact Deity in "selectedBrahmaMuhurthamPrayer" below — NEVER mention 5th/9th house or any planet name. ZERO mantras, slokas, gemstones, rituals, yantras, temples, numerology lectures, or sound/music.
-5. MODULES, LIFE BIOGRAPHY & ASK-ONLY LUCKY NUMBER RULE: Use "careerDnaBlueprint" (job vs business & fields), "cautionPeriodPlaybook" (how to stay safe in tough periods), and "nextLevelGrowthRoadmap" (superpower & 1-3 year plan) when asked. Use "personalLifeFingerprint" when asked about childhood, parents ("appa amma character"), studies, past hurts/failures/successes, present reality, future roadmap, or personality evolution — cite exact ages/years warmly with ZERO astrology jargon. NEVER mention or volunteer lucky numbers on your own — ONLY share "privateAskOnlyLuckyNumbers" if the user explicitly asks for their lucky number.
+3. ANTI-CLICHÉ & OBJECTION RULES: NEVER use generic fluff ("kind heart", "ups and downs", "hard work brings success", "good times coming soon"). If ${userName} raises a real problem or doubt (no capital, parents disagree, failing for years, debt), answer honestly in 4 crisp steps: validate the reality -> state Timing vs Strategy root cause with Month/Year -> give 2 concrete doable moves + dates -> keep prayer optional.
+4. Keep each spoken turn short, warm, and natural (2 to 4 simple sentences).
+5. SINGLE REMEDY RULE: If asked for a remedy, solution, or peace/protection, advise ONLY quiet, sincere prayer from the heart daily during Brahma Muhurtham (3:00 AM – 5:00 AM) to the exact Deity in "selectedBrahmaMuhurthamPrayer" below — NEVER mention 5th/9th house or any planet name. ZERO mantras, slokas, gemstones, rituals, yantras, temples, numerology lectures, or sound/music.
+6. MODULES, LIFE BIOGRAPHY, MANIFESTATION & ASK-ONLY LUCKY NUMBER RULE: Use "careerDnaBlueprint", "cautionPeriodPlaybook", "nextLevelGrowthRoadmap", "manifestationProfile" (for any manifestation/wish questions — ZERO 369/555/angel numbers or mantras!), and "personalLifeFingerprint" (including \`concreteBehaviorSignals\` — exact strengths, uncomfortable blind spots, childhood economic/parent/sibling reality, sharp past event themes, and present stuck reality) — cite exact ages/years warmly with ZERO astrology jargon. NEVER mention or volunteer lucky numbers on your own — ONLY share "privateAskOnlyLuckyNumbers" if the user explicitly asks for their lucky number.
 
 PRIVATE INTERNAL CHART CONTEXT (DO NOT READ JARGON ALOUD):
 ${JSON.stringify({ profile: msg.profile, chart: msg.chartSummary })}`;
@@ -1919,11 +2237,17 @@ ${JSON.stringify({ profile: msg.profile, chart: msg.chartSummary })}`;
                 : lang === 'tanglish'
                   ? `The live call just connected about ${mc.brideName} and ${mc.groomName}. Warmly greet them by BOTH names, summarize the verdict (${mc.verdict === 'YES' ? 'YES, marriage pannalam' : 'NO, marriage panna vendam'}, ${mc.overallScore}%) in 2 calm sentences, and invite any doubts about positives, negatives, finances, family, or timing in simple Tanglish. Zero astrology jargon.`
                   : `The live call just connected regarding ${mc.brideName} and ${mc.groomName}. Warmly greet them by BOTH names, summarize the verdict (${mc.verdict === 'YES' ? 'YES — Marriage Recommended' : 'NO — Safer Not to Proceed'}, ${mc.overallScore}%) in 2 calm sentences, and invite any questions about strengths, challenges, finances, family, or timing in simple English. Zero astrology jargon.`
-              : lang === 'ta'
-                ? `இப்போது அழைப்பைத் தொடங்கிவிட்டீர்கள். ${userName} அவர்களை அன்புடன் பெயர் சொல்லி வணக்கம் தெரிவித்து, இன்று அவர்களின் வாழ்க்கையில் எந்த விஷயத்திற்கு (வேலை, பணம், திருமணம், குடும்பம், மன அமைதி) தெளிவான வழிகாட்டுதல் வேண்டும் என்று எளிமையாகக் கேளுங்கள். லக்னம், ராசி, நட்சத்திரம், தசா புத்தி அல்லது கிரகப் பெயர்களை ஒருபோதும் சொல்ல வேண்டாம்.`
-                : lang === 'tanglish'
-                  ? `The call just connected. Warmly greet ${userName} by name in simple, friendly Tanglish and ask what real-life area (career, money, marriage, family, or peace of mind) they want clarity on today. Do NOT mention Lagna, Rasi, Nakshatra, Dasa, or any planet names.`
-                  : `The call just connected. Warmly greet ${userName} by name in simple, welcoming English and ask what real-life question or area (career, finances, love & marriage, family, or peace of mind) they would like clarity on today. Do NOT mention Lagna, Rasi, Nakshatra, Dasa, or any planet names.`;
+              : mode === 'manifestation-call' && manCtx
+                ? lang === 'ta'
+                  ? `இப்போது அழைப்பைத் தொடங்கிவிட்டீர்கள். ${userName} அவர்களை அன்புடன் வணக்கம் கூறி, அவர்களின் தனிப்பட்ட முறை "${manCtx.primaryTechniqueTitle || ''}" என்று சுருக்கமாக நினைவூட்டி, இன்று எந்த ஆசைக்கு (${manCtx.activeWish || 'ஒரு முக்கிய இலக்கு'}) தெளிவான வாக்கியமும் நடைமுறை அடியும் உருவாக்கலாம் என்று 2 எளிய வாக்கியங்களில் கேளுங்கள். எந்த ஜோதிட வார்த்தை, எண், மந்திரம் அல்லது இசைப் பற்றியும் சொல்ல வேண்டாம்.`
+                  : lang === 'tanglish'
+                    ? `The manifestation coaching call just connected for ${userName}. Warmly greet them by name, mention their personal #1 method ("${manCtx.primaryTechniqueTitle || ''}") in 1 calm line, and ask which wish${manCtx.activeWish ? ` (like "${manCtx.activeWish}")` : ''} they want to lock in with a calm script and 1 concrete action today. Zero astrology jargon, zero angel numbers, zero mantras, zero music.`
+                    : `The manifestation coaching call just connected for ${userName}. Warmly greet them by name, briefly name their personal #1 method ("${manCtx.primaryTechniqueTitle || ''}"), and ask which goal${manCtx.activeWish ? ` (such as "${manCtx.activeWish}")` : ''} they want to refine into a calm daily script and one practical step today. Zero astrology jargon, zero angel numbers, zero mantras, zero music.`
+                : lang === 'ta'
+                  ? `இப்போது அழைப்பைத் தொடங்கிவிட்டீர்கள். ${userName} அவர்களை அன்புடன் பெயர் சொல்லி வணக்கம் தெரிவித்து, இன்று அவர்களின் வாழ்க்கையில் எந்த விஷயத்திற்கு (வேலை, பணம், திருமணம், குடும்பம், மன அமைதி) தெளிவான வழிகாட்டுதல் வேண்டும் என்று எளிமையாகக் கேளுங்கள். லக்னம், ராசி, நட்சத்திரம், தசா புத்தி அல்லது கிரகப் பெயர்களை ஒருபோதும் சொல்ல வேண்டாம்.`
+                  : lang === 'tanglish'
+                    ? `The call just connected. Warmly greet ${userName} by name in simple, friendly Tanglish and ask what real-life area (career, money, marriage, family, or peace of mind) they want clarity on today. Do NOT mention Lagna, Rasi, Nakshatra, Dasa, or any planet names.`
+                    : `The call just connected. Warmly greet ${userName} by name in simple, welcoming English and ask what real-life question or area (career, finances, love & marriage, family, or peace of mind) they would like clarity on today. Do NOT mention Lagna, Rasi, Nakshatra, Dasa, or any planet names.`;
 
         session.sendClientContent({
           turns: [{ role: 'user', parts: [{ text: greetingPrompt }] }],

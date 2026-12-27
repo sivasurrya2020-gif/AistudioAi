@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Mic, MicOff, Phone, PhoneOff } from 'lucide-react';
-import { BirthProfile, JathagamChart, Language, MarriageCallContext } from '../types/astro';
+import {
+  BirthProfile,
+  JathagamChart,
+  Language,
+  ManifestationCallContext,
+  MarriageCallContext,
+} from '../types/astro';
 import { buildChartSummaryForAI } from '../lib/vedicEngine';
 import { GURU_MEDALLION_IMG } from '../lib/constants';
 
@@ -11,6 +17,8 @@ interface LiveVoiceViewProps {
   onChangeLanguage: (lang: Language) => void;
   marriageCallContext?: MarriageCallContext | null;
   onClearMarriageCall?: () => void;
+  manifestationCallContext?: ManifestationCallContext | null;
+  onClearManifestationCall?: () => void;
 }
 
 interface CaptionLine {
@@ -58,6 +66,8 @@ export function LiveVoiceView({
   onChangeLanguage,
   marriageCallContext,
   onClearMarriageCall,
+  manifestationCallContext,
+  onClearManifestationCall,
 }: LiveVoiceViewProps) {
   const [callState, setCallState] = useState<CallState>('idle');
   const [muted, setMuted] = useState(false);
@@ -341,6 +351,35 @@ export function LiveVoiceView({
             marriageContext: marriageCallContext,
           })
         );
+      } else if (manifestationCallContext) {
+        ws.send(
+          JSON.stringify({
+            type: 'init',
+            mode: 'manifestation-call',
+            language: profile.language,
+            profile: {
+              name: profile.name,
+              gender: profile.gender,
+              dob: profile.dob,
+              placeName: profile.placeName,
+            },
+            manifestationContext: {
+              primaryTechniqueTitle: manifestationCallContext.profile.primaryTechniqueTitle,
+              whyItWorksForYou: manifestationCallContext.profile.whyItWorksForYou,
+              dailyDuration: manifestationCallContext.profile.dailyDuration,
+              bestTimeOfDay: manifestationCallContext.profile.bestTimeOfDay,
+              phaseLabel: manifestationCallContext.profile.phaseLabel,
+              phaseSummary: manifestationCallContext.profile.phaseSummary,
+              goldenMonths: manifestationCallContext.profile.goldenMonths,
+              doDailySteps: manifestationCallContext.profile.doDailySteps,
+              stopDoingList: manifestationCallContext.profile.stopDoingList,
+              brahmaMuhurthamAnchor: manifestationCallContext.profile.brahmaMuhurthamAnchor,
+              activeWish: manifestationCallContext.activeWish,
+              activeScript: manifestationCallContext.activeScript,
+              activeWishesCount: manifestationCallContext.activeWishesCount,
+            },
+          })
+        );
       } else {
         ws.send(
           JSON.stringify({
@@ -534,6 +573,28 @@ export function LiveVoiceView({
                 type="button"
                 disabled={callState === 'live' || callState === 'connecting'}
                 onClick={onClearMarriageCall}
+                className="shrink-0 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-100 transition hover:bg-white/10 disabled:opacity-50 whitespace-nowrap"
+              >
+                Switch to Personal Call
+              </button>
+            )}
+          </div>
+        )}
+
+        {!marriageCallContext && manifestationCallContext && (
+          <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E5C158]/40 bg-[#E5C158]/10 px-3.5 py-2.5 text-xs text-[#F9E8B0]">
+            <span className="font-medium min-w-0 truncate">
+              Manifestation Coaching:{' '}
+              <strong className="font-semibold">
+                {manifestationCallContext.activeWish ||
+                  manifestationCallContext.profile.primaryTechniqueTitle}
+              </strong>
+            </span>
+            {onClearManifestationCall && (
+              <button
+                type="button"
+                disabled={callState === 'live' || callState === 'connecting'}
+                onClick={onClearManifestationCall}
                 className="shrink-0 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-100 transition hover:bg-white/10 disabled:opacity-50 whitespace-nowrap"
               >
                 Switch to Personal Call

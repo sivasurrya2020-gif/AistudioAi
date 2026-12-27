@@ -26,12 +26,14 @@ import {
   acquireScopedAbort,
   cancelScopedRequest,
   formatBytes,
+  isQuotaCooldownError,
   prepareImageForVision,
   PreparedVisionImage,
   scanJathagamImage,
   scanPalmImage,
   scanVastuImage,
 } from '../services/geminiService';
+import { QuotaErrorBanner } from './QuotaErrorBanner';
 
 type ScannerMode = 'jathagam' | 'palm' | 'vastu';
 type ScanStage = 'idle' | 'compressing' | 'uploading' | 'analyzing';
@@ -499,20 +501,13 @@ export function CosmicScannerView({ profile, chart }: CosmicScannerViewProps) {
 
             <div className="space-y-3">
               {error && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-                  <span>{error}</span>
-                  {prepared && (
-                    <button
-                      type="button"
-                      onClick={() => void handleAnalyze()}
-                      disabled={loading}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-300/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500/30"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      Retry
-                    </button>
-                  )}
-                </div>
+                <QuotaErrorBanner
+                  error={error}
+                  language={profile.language}
+                  isQuotaError={isQuotaCooldownError(new Error(error))}
+                  retryDisabled={loading}
+                  onRetry={prepared ? () => void handleAnalyze() : undefined}
+                />
               )}
 
               <div className="flex gap-2">

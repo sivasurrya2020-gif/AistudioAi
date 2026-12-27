@@ -6,12 +6,17 @@ import { buildChartSummaryForAI } from '../lib/vedicEngine';
 import { getPublicSingleRemedy } from '../lib/singleRemedy';
 import { RealLifeModulesPanel } from './RealLifeModulesPanel';
 import { PersonalLifeBiographyPanel } from './PersonalLifeBiographyPanel';
+import { ObjectionSolverPanel } from './ObjectionSolverPanel';
 import {
   acquireScopedAbort,
+  buildAstroCacheKey,
+  buildProfileHash,
   cancelScopedRequest,
   fetchPredictionsReport,
-  getCachedAiReport,
+  isQuotaCooldownError,
+  readPersistentCache,
 } from '../services/geminiService';
+import { QuotaErrorBanner } from './QuotaErrorBanner';
 
 interface PredictionsViewProps {
   profile: BirthProfile;
@@ -21,44 +26,31 @@ interface PredictionsViewProps {
 
 export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: PredictionsViewProps) {
   const [viewMode, setViewMode] = useState<'biography' | 'forecast'>('biography');
-  const cacheKey = `astromind_pred_${profile.id}_${profile.language}`;
-  const [report, setReport] = useState<MultiDimensionalReport | null>(() => {
-    try {
-      const saved = localStorage.getItem(cacheKey);
-      return saved ? (JSON.parse(saved) as MultiDimensionalReport) : null;
-    } catch {
-      return null;
-    }
-  });
+  const cacheKey = buildAstroCacheKey(buildProfileHash(profile), profile.language, 'predictions');
+  const [report, setReport] = useState<MultiDimensionalReport | null>(() =>
+    readPersistentCache<MultiDimensionalReport>(cacheKey)
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isQuotaError, setIsQuotaError] = useState(false);
   const [selectedPillarId, setSelectedPillarId] = useState<string>('all');
 
   useEffect(() => {
     cancelScopedRequest('predictions-report');
-    const memHit = getCachedAiReport<MultiDimensionalReport>(cacheKey);
-    if (memHit) {
-      setReport(memHit);
-      setError(null);
-      return;
-    }
-    try {
-      const saved = localStorage.getItem(cacheKey);
-      setReport(saved ? (JSON.parse(saved) as MultiDimensionalReport) : null);
-      setError(null);
-    } catch {
-      setReport(null);
-    }
+    setReport(readPersistentCache<MultiDimensionalReport>(cacheKey));
+    setError(null);
+    setIsQuotaError(false);
   }, [cacheKey]);
 
   useEffect(() => {
     return () => cancelScopedRequest('predictions-report');
   }, []);
 
-  const generateReport = async (forceRefresh = true) => {
+  const generateReport = async (forceRefresh = false) => {
     const controller = acquireScopedAbort('predictions-report');
     setLoading(true);
     setError(null);
+    setIsQuotaError(false);
     try {
       const chartSummary = buildChartSummaryForAI(chart, profile.dob, profile.language);
       const nextReport = await fetchPredictionsReport({
@@ -76,13 +68,9 @@ export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: 
         signal: controller.signal,
       });
       setReport(nextReport);
-      try {
-        localStorage.setItem(cacheKey, JSON.stringify(nextReport));
-      } catch {
-        // ignore quota errors
-      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
+      setIsQuotaError(isQuotaCooldownError(err));
       setError(err instanceof Error ? err.message : 'Failed to generate predictions.');
     } finally {
       setLoading(false);
@@ -162,7 +150,12 @@ export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: 
             type="button"
             onClick={() => void generateReport(Boolean(report))}
             disabled={loading}
-            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-5 py-2.5 text-sm font-semibold text-[#05060F] transition hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
+            className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition disabled:opacity-60 whitespace-nowrap ${
+              report
+                ? 'border border-white/15 bg-white/[0.04] text-slate-200 hover:border-[#E5C158]/40 hover:text-[#F9E8B0]'
+                : 'bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-5 py-2.5 text-[#05060F] hover:brightness-110'
+            }`}
+            title={report ? 'Regenerate Fresh' : 'Generate Deep Analysis'}
           >
             {loading ? (
               <>
@@ -171,17 +164,29 @@ export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: 
               </>
             ) : (
               <>
-                <RefreshCw className="h-4 w-4" />
-                <span>{report ? 'Regenerate Report' : 'Generate Deep Analysis'}</span>
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>
+                  {report
+                    ? profile.language === 'ta'
+                      ? 'புதிதாக உருவாக்கு'
+                      : 'Regenerate Fresh'
+                    : 'Generate Deep Analysis'}
+                </span>
               </>
             )}
           </button>
         </div>
 
         {error && (
-          <p className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
-            {error}
-          </p>
+          <div className="mt-4">
+            <QuotaErrorBanner
+              error={error}
+              language={profile.language}
+              isQuotaError={isQuotaError}
+              retryDisabled={loading}
+              onRetry={() => void generateReport(true)}
+            />
+          </div>
         )}
 
         {!report && !loading && (
@@ -403,6 +408,9 @@ export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: 
       )}
       </div>
       )}
+
+      {/* Real Client Objection -> Real Solution Engine */}
+      <ObjectionSolverPanel profile={profile} chart={chart} />
     </motion.div>
   );
 }

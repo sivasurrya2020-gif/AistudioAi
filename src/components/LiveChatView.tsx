@@ -8,8 +8,10 @@ import { GURU_MEDALLION_IMG } from '../lib/constants';
 import {
   acquireScopedAbort,
   cancelScopedRequest,
+  isQuotaCooldownError,
   streamAstroChat,
 } from '../services/geminiService';
+import { QuotaErrorBanner } from './QuotaErrorBanner';
 
 interface LiveChatViewProps {
   profile: BirthProfile;
@@ -326,21 +328,20 @@ export function LiveChatView({ profile, chart }: LiveChatViewProps) {
         <div ref={scrollEndRef} />
       </div>
 
-      {/* Friendly error + 1-click Retry */}
+      {/* Localized error / 30s quota cooldown banner */}
       {error && (
-        <div className="mx-5 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-          <span>{error}</span>
-          {lastFailedPrompt && (
-            <button
-              type="button"
-              onClick={() => void sendMessage(lastFailedPrompt, true)}
-              disabled={streaming}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-300/40 bg-rose-500/20 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-500/30 disabled:opacity-50"
-            >
-              <RotateCcw className="h-3 w-3" />
-              Retry
-            </button>
-          )}
+        <div className="mx-5 mb-2">
+          <QuotaErrorBanner
+            error={error}
+            language={profile.language}
+            isQuotaError={isQuotaCooldownError(new Error(error))}
+            retryDisabled={streaming}
+            onRetry={
+              lastFailedPrompt
+                ? () => void sendMessage(lastFailedPrompt, true)
+                : undefined
+            }
+          />
         </div>
       )}
 

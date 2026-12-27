@@ -9,6 +9,7 @@ import {
 } from '../types/astro';
 import { NAKSHATRAS, RASIS } from './constants';
 import { buildMarriageAToZAnalysis } from './marriageAToZ';
+import { analyzeDualLagnaAndKattam } from './dualLagnaSynastry';
 
 const NINE_TARAS: {
   taraNumber: number;
@@ -879,8 +880,20 @@ export function calculateCompatibility(
   // 5) Dasa Synchronization & Dasa Sandhi (10-yr overlapping timelines) — 0 to 8 pts
   const dasaSyncPts = scoreDasaSynchronization(brideChart, groomChart, dasaSandhi);
 
+  // 6) Deep Dual Lagna & Full 12-House Jathaga Kattam Inter-Chart Synastry
+  const dualLagnaSynastry = analyzeDualLagnaAndKattam(brideChart, groomChart);
+
   const kattaTotal = round1(
-    clamp(h7HarmonyPts + h8LongevityPts + h2h12Pts + doshaSamyamPts + dasaSyncPts, 5, 60)
+    clamp(
+      h7HarmonyPts +
+        h8LongevityPts +
+        h2h12Pts +
+        doshaSamyamPts +
+        dasaSyncPts +
+        dualLagnaSynastry.kattaAdjustmentPts,
+      5,
+      60
+    )
   );
   const kattaScore = Math.round((kattaTotal / 60) * 100);
 
@@ -1369,6 +1382,7 @@ export function calculateCompatibility(
     realLifeNegatives,
     realLifeReasons,
     finalTakeaway,
+    dualLagnaSynastry,
     hiddenMasterBreakdown: {
       kattaScore,
       poruthamScorePct,

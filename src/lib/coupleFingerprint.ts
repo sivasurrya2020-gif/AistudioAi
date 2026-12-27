@@ -254,5 +254,34 @@ export function buildCoupleFingerprint(
         dasaSandhi: result.kattaPorutham.dasaSandhi,
       },
     },
+    dualLagnaKattamSynastry: result.dualLagnaSynastry
+      ? {
+          lagnaAxis: result.dualLagnaSynastry.lagnaAxis,
+          lagnaAxisQuality: result.dualLagnaSynastry.lagnaAxisQuality,
+          lagnaAxisNote: result.dualLagnaSynastry.lagnaAxisNote,
+          brideLagnaLord: result.dualLagnaSynastry.brideLagnaLord,
+          groomLagnaLord: result.dualLagnaSynastry.groomLagnaLord,
+          mutualFriendship: result.dualLagnaSynastry.mutualFriendship,
+          naturalRelation: result.dualLagnaSynastry.naturalRelation,
+          temporalRelation: result.dualLagnaSynastry.temporalRelation,
+          dualLagnaScore: result.dualLagnaSynastry.dualLagnaScore,
+          netKattamOverlayScore: result.dualLagnaSynastry.netKattamOverlayScore,
+          capacityHarmonyScore: result.dualLagnaSynastry.capacityHarmonyScore,
+          kattaAdjustmentPts: result.dualLagnaSynastry.kattaAdjustmentPts,
+          bhagyaRiseCount: result.dualLagnaSynastry.bhagyaRiseCount,
+          frictionDrainCount: result.dualLagnaSynastry.frictionDrainCount,
+          dailyCollisionNote: result.dualLagnaSynastry.dailyCollisionNote,
+          postMarriageShiftBride: result.dualLagnaSynastry.postMarriageShiftBride,
+          postMarriageShiftGroom: result.dualLagnaSynastry.postMarriageShiftGroom,
+          brideCapacityTraits: result.dualLagnaSynastry.brideCapacity.summaryTraits,
+          groomCapacityTraits: result.dualLagnaSynastry.groomCapacity.summaryTraits,
+          groomInBrideTopOverlays: result.dualLagnaSynastry.crossKattamGroomInBride.map(
+            (o) => `${o.planet}->H${o.targetHouse} (${o.theme}: ${o.note})`
+          ),
+          brideInGroomTopOverlays: result.dualLagnaSynastry.crossKattamBrideInGroom.map(
+            (o) => `${o.planet}->H${o.targetHouse} (${o.theme}: ${o.note})`
+          ),
+        }
+      : undefined,
   };
 }

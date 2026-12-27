@@ -8,8 +8,10 @@ import { PLANET_META, RASIS } from '../lib/constants';
 import {
   acquireScopedAbort,
   cancelScopedRequest,
+  isQuotaCooldownError,
   streamPrashna,
 } from '../services/geminiService';
+import { QuotaErrorBanner } from './QuotaErrorBanner';
 
 interface PrashnaViewProps {
   profile: BirthProfile;
@@ -322,9 +324,13 @@ export function PrashnaView({ profile }: PrashnaViewProps) {
         </div>
 
         {error && (
-          <p className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
-            {error}
-          </p>
+          <div className="mt-4">
+            <QuotaErrorBanner
+              error={error}
+              language={profile.language}
+              isQuotaError={isQuotaCooldownError(new Error(error))}
+            />
+          </div>
         )}
       </section>
 

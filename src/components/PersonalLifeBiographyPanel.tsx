@@ -31,12 +31,17 @@ import {
   buildCompactLifeFingerprintForAI,
   buildPersonalLifeFingerprint,
 } from '../lib/personalLifeEngine';
+import { buildManifestationProfile } from '../lib/manifestationEngine';
 import {
   acquireScopedAbort,
+  buildAstroCacheKey,
+  buildProfileHash,
   cancelScopedRequest,
-  getCachedAiReport,
+  isQuotaCooldownError,
+  readPersistentCache,
   streamPersonalLifeBiography,
 } from '../services/geminiService';
+import { QuotaErrorBanner } from './QuotaErrorBanner';
 
 interface PersonalLifeBiographyPanelProps {
   profile: BirthProfile;
@@ -203,8 +208,9 @@ export const PersonalLifeBiographyPanel = memo(function PersonalLifeBiographyPan
   adminDebugUnlocked = false,
 }: PersonalLifeBiographyPanelProps) {
   const copy = getCopy(profile.language);
-  const cacheKey = `astromind_bio_v1_${profile.id}_${profile.language}`;
-  const ratingKey = `astromind_bio_match_${profile.id}`;
+  const profileHash = useMemo(() => buildProfileHash(profile), [profile]);
+  const cacheKey = buildAstroCacheKey(profileHash, profile.language, 'life_biography');
+  const ratingKey = `astromind_bio_match_${profileHash}`;
 
   const lifeFingerprint = useMemo(
     () => buildPersonalLifeFingerprint(chart, profile.dob),
@@ -216,19 +222,13 @@ export const PersonalLifeBiographyPanel = memo(function PersonalLifeBiographyPan
     [lifeFingerprint]
   );
 
-  const [report, setReport] = useState<PersonalLifeBiographyReport | null>(() => {
-    const mem = getCachedAiReport<PersonalLifeBiographyReport>(cacheKey);
-    if (mem) return mem;
-    try {
-      const saved = localStorage.getItem(cacheKey);
-      return saved ? (JSON.parse(saved) as PersonalLifeBiographyReport) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [report, setReport] = useState<PersonalLifeBiographyReport | null>(() =>
+    readPersistentCache<PersonalLifeBiographyReport>(cacheKey)
+  );
   const [loading, setLoading] = useState(false);
   const [streamChars, setStreamChars] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [isQuotaError, setIsQuotaError] = useState(false);
   const [activeSection, setActiveSection] = useState<BioSectionTab>('all');
   const [accuracy, setAccuracy] = useState<AccuracyRating | null>(() => {
     try {
@@ -244,17 +244,8 @@ export const PersonalLifeBiographyPanel = memo(function PersonalLifeBiographyPan
     setLoading(false);
     setStreamChars(0);
     setError(null);
-    const mem = getCachedAiReport<PersonalLifeBiographyReport>(cacheKey);
-    if (mem) {
-      setReport(mem);
-    } else {
-      try {
-        const saved = localStorage.getItem(cacheKey);
-        setReport(saved ? (JSON.parse(saved) as PersonalLifeBiographyReport) : null);
-      } catch {
-        setReport(null);
-      }
-    }
+    setIsQuotaError(false);
+    setReport(readPersistentCache<PersonalLifeBiographyReport>(cacheKey));
     try {
       const v = localStorage.getItem(ratingKey);
       setAccuracy(v === 'spot_on' || v === 'close' || v === 'slightly_off' ? v : null);
@@ -275,6 +266,7 @@ export const PersonalLifeBiographyPanel = memo(function PersonalLifeBiographyPan
     setLoading(true);
     setStreamChars(0);
     setError(null);
+    setIsQuotaError(false);
     try {
       const result = await streamPersonalLifeBiography({
         cacheKey,
@@ -293,13 +285,9 @@ export const PersonalLifeBiographyPanel = memo(function PersonalLifeBiographyPan
         signal: controller.signal,
       });
       setReport(result);
-      try {
-        localStorage.setItem(cacheKey, JSON.stringify(result));
-      } catch {
-        // ignore quota errors
-      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
+      setIsQuotaError(isQuotaCooldownError(err));
       setError(err instanceof Error ? err.message : 'Unable to generate your life biography.');
     } finally {
       setLoading(false);
@@ -346,7 +334,12 @@ export const PersonalLifeBiographyPanel = memo(function PersonalLifeBiographyPan
             type="button"
             onClick={() => void generateBio(Boolean(report))}
             disabled={loading}
-            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-5 py-2.5 text-sm font-semibold text-[#05060F] transition hover:brightness-110 disabled:opacity-60 whitespace-nowrap"
+            className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition disabled:opacity-60 whitespace-nowrap ${
+              report
+                ? 'border border-white/15 bg-white/[0.04] text-slate-200 hover:border-[#E5C158]/40 hover:text-[#F9E8B0]'
+                : 'bg-gradient-to-r from-[#F0D788] via-[#E5C158] to-[#C99D31] px-5 py-2.5 text-[#05060F] hover:brightness-110'
+            }`}
+            title={report ? 'Regenerate Fresh' : copy.generateBtn}
           >
             {loading ? (
               <>
@@ -355,8 +348,8 @@ export const PersonalLifeBiographyPanel = memo(function PersonalLifeBiographyPan
               </>
             ) : (
               <>
-                <RefreshCw className="h-4 w-4" />
-                <span>{report ? copy.regenerateBtn : copy.generateBtn}</span>
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>{report ? (profile.language === 'ta' ? 'புதிதாக உருவாக்கு' : 'Regenerate Fresh') : copy.generateBtn}</span>
               </>
             )}
           </button>
@@ -384,16 +377,14 @@ export const PersonalLifeBiographyPanel = memo(function PersonalLifeBiographyPan
         )}
 
         {error && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={() => void generateBio(true)}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-300/40 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-500/30"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Retry
-            </button>
+          <div className="mt-4">
+            <QuotaErrorBanner
+              error={error}
+              language={profile.language}
+              isQuotaError={isQuotaError}
+              retryDisabled={loading}
+              onRetry={() => void generateBio(true)}
+            />
           </div>
         )}
 
@@ -949,6 +940,21 @@ export const PersonalLifeBiographyPanel = memo(function PersonalLifeBiographyPan
               </table>
             </div>
           </div>
+
+          {(() => {
+            const mp = buildManifestationProfile(chart, profile.language);
+            return (
+              <div className="rounded-xl border border-white/10 bg-black/30 p-3.5 space-y-1.5">
+                <p className="text-[#E5C158] font-semibold">
+                  Manifestation Wiring ({mp.primaryTechniqueId})
+                </p>
+                <p>
+                  H11 {mp.debugWiring.eleventhHouseScore} · H5 {mp.debugWiring.fifthHouseScore} · Moon+12th {mp.debugWiring.moonAndTwelfthScore} · Overthink {mp.debugWiring.overthinkingRiskScore} · H2 {mp.debugWiring.secondHouseSpeechScore} · H3/Me {mp.debugWiring.thirdHouseMercuryScore} · Exec {mp.debugWiring.identityActionScore} · Timing {mp.debugWiring.currentTimingScore}
+                </p>
+                <p className="text-slate-300">{mp.debugWiring.timingDetail}</p>
+              </div>
+            );
+          })()}
         </section>
       )}
     </div>

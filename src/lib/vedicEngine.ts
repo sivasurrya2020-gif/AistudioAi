@@ -32,6 +32,10 @@ import {
   buildCompactLifeFingerprintForAI,
   buildPersonalLifeFingerprint,
 } from './personalLifeEngine';
+import {
+  buildCompactManifestationForAI,
+  buildManifestationProfile,
+} from './manifestationEngine';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -992,12 +996,14 @@ export function buildChartSummaryForAI(
     ...(() => {
       const modules = buildAllRealLifeModules(chart, language);
       const lifeFp = buildPersonalLifeFingerprint(chart, dob);
+      const manifestationFp = buildManifestationProfile(chart, language);
       return {
         careerDnaBlueprint: modules.careerDna,
         cautionPeriodPlaybook: modules.cautionPlaybook,
         nextLevelGrowthRoadmap: modules.growthRoadmap,
         privateAskOnlyLuckyNumbers: computePrivateAskOnlyLuckyNumbers(chart, dob),
         personalLifeFingerprint: buildCompactLifeFingerprintForAI(lifeFp),
+        manifestationProfile: buildCompactManifestationForAI(manifestationFp),
       };
     })(),
   };

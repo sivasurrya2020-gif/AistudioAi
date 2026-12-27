@@ -8,6 +8,7 @@
 import type {
   DigitizedChartResult,
   Language,
+  ManifestationGoalPlan,
   MarriagePillarItem,
   MultiDimensionalReport,
   PalmAnalysisResult,
@@ -214,11 +215,78 @@ function isAbortError(err: unknown): boolean {
 }
 
 // =====================================================================
-// SESSION AI REPORT CACHE — 0ms Repeat Tab Navigation
+// SESSION + PERSISTENT LOCALSTORAGE CACHE — 0ms Repeat Navigation
+// Strict format: astromind_cache_v1_{profileHash}_{language}_{moduleName}
 // =====================================================================
 const aiCache = new Map<string, { value: unknown; expiresAt: number }>();
 const AI_CACHE_MAX = 40;
 const AI_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+export function buildProfileHash(input: {
+  id?: string;
+  dob?: string;
+  tob?: string;
+  lat?: number;
+  lng?: number;
+  timeUnknown?: boolean;
+  ayanamsa?: string;
+}): string {
+  const raw = [
+    input.dob || '',
+    input.timeUnknown ? 'unk' : input.tob || '',
+    typeof input.lat === 'number' ? input.lat.toFixed(2) : '',
+    typeof input.lng === 'number' ? input.lng.toFixed(2) : '',
+    input.ayanamsa || 'lahiri',
+  ].join('|');
+  // Compact deterministic FNV-1a 32-bit hash (safe for localStorage keys)
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+export function buildAstroCacheKey(
+  profileHash: string,
+  language: Language,
+  moduleName: string
+): string {
+  return `astromind_cache_v2_${profileHash}_${language}_${moduleName}`;
+}
+
+export function buildManifestationCacheKey(
+  profileHash: string,
+  language: Language
+): string {
+  return `astromind_cache_v3_${profileHash}_${language}_manifestation`;
+}
+
+export function readPersistentCache<T>(key: string): T | null {
+  const mem = getCachedAiReport<T>(key);
+  if (mem) return mem;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as T;
+    if (parsed !== null && parsed !== undefined) {
+      setCachedAiReport(key, parsed);
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function writePersistentCache<T>(key: string, value: T): void {
+  setCachedAiReport(key, value);
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function getCachedAiReport<T>(key: string): T | null {
   const hit = aiCache.get(key);
@@ -227,7 +295,6 @@ export function getCachedAiReport<T>(key: string): T | null {
     aiCache.delete(key);
     return null;
   }
-  // Refresh insertion order for lightweight LRU behavior
   aiCache.delete(key);
   aiCache.set(key, hit);
   return hit.value as T;
@@ -244,12 +311,91 @@ export function setCachedAiReport<T>(key: string, value: T, ttlMs = AI_CACHE_TTL
 
 export function clearCachedAiReport(key: string): void {
   aiCache.delete(key);
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Strips null, undefined, and empty string fields recursively before sending
+ * chart/fingerprint JSON to the server to cut input token usage by 40–50%.
+ */
+export function compactPayload<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((v) => compactPayload(v)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === null || v === undefined || v === '') continue;
+      if (Array.isArray(v) && v.length === 0) continue;
+      out[k] = compactPayload(v);
+    }
+    return out as T;
+  }
+  return value;
 }
 
 // =====================================================================
-// RETRY WITH JITTERED EXPONENTIAL BACKOFF (429 / 503)
+// QUOTA-AWARE ERROR HANDLING — NO BLIND RETRIES ON HTTP 429!
+// Server already cascades Primary -> Flash-Lite on 429.
+// Only retry ONCE after 1500ms on 503/network errors.
 // =====================================================================
-const RETRY_DELAYS_MS = [600, 1500];
+export class QuotaCooldownError extends Error {
+  code = 'QUOTA_EXHAUSTED' as const;
+  retryAfterSeconds: number;
+  constructor(retryAfterSeconds = 30) {
+    super('QUOTA_EXHAUSTED');
+    this.name = 'QuotaCooldownError';
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+export function isQuotaCooldownError(err: unknown): err is QuotaCooldownError {
+  return (
+    err instanceof QuotaCooldownError ||
+    (err instanceof Error &&
+      (err.message === 'QUOTA_EXHAUSTED' ||
+        err.message.toLowerCase().includes('quota') ||
+        err.message.includes('429')))
+  );
+}
+
+export function getLocalizedQuotaCopy(language: Language): {
+  title: string;
+  body: string;
+  hint: string;
+  retryBtn: string;
+  retryIn: (seconds: number) => string;
+} {
+  if (language === 'ta') {
+    return {
+      title: 'இன்றைய API பயன்பாட்டு வரம்பு எட்டப்பட்டுள்ளது',
+      body: 'தயவுசெய்து சிறிது நேரம் காத்திருந்து மீண்டும் முயற்சிக்கவும். இது உங்கள் சேமிக்கப்பட்ட தகவல்களைப் பாதிக்காது.',
+      hint: 'வரம்பில்லா பயன்பாட்டிற்கு Settings > Secrets பகுதியில் வேறு API Key மாற்றலாம்.',
+      retryBtn: 'மீண்டும் முயற்சிக்கவும்',
+      retryIn: (s) => `${s} விநாடிகளில் முயற்சிக்கவும்...`,
+    };
+  }
+  if (language === 'tanglish') {
+    return {
+      title: 'API Quota Limit Reach Aayiduchu',
+      body: 'Konjam neram wait panni retry pannunga. Already save aana reports instant-a open aagum.',
+      hint: 'High-volume use-ku Settings > Secrets-la billing API key switch pannalam.',
+      retryBtn: 'Retry Pannunga',
+      retryIn: (s) => `${s}s-la retry pannalam...`,
+    };
+  }
+  return {
+    title: 'Daily API Quota Limit Reached',
+    body: 'Both primary and fallback models are temporarily at capacity. Your saved reports still load instantly.',
+    hint: 'For higher limits, you can switch to a billing-enabled API key in Settings > Secrets.',
+    retryBtn: 'Retry Now',
+    retryIn: (s) => `Retry in ${s}s...`,
+  };
+}
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -270,8 +416,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 function friendlyBusyMessage(status: number, fallback?: string): string {
-  if (status === 429) {
-    return 'AstroMind is handling high traffic right now. Please wait a moment and tap Retry.';
+  if (status === 429 || fallback === 'QUOTA_EXHAUSTED') {
+    return 'QUOTA_EXHAUSTED';
   }
   if (status === 503 || status === 502 || status === 504) {
     return 'Our server is momentarily busy. Please tap Retry in a few seconds.';
@@ -279,32 +425,24 @@ function friendlyBusyMessage(status: number, fallback?: string): string {
   return fallback || 'Could not complete your request right now. Please try again.';
 }
 
-async function fetchWithRetry(
+async function fetchWithSingleTransientRetry(
   url: string,
   init: RequestInit,
   signal?: AbortSignal
 ): Promise<Response> {
-  let lastError: Error | null = null;
-  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-    try {
-      const res = await fetch(`${API_BASE}${url}`, { ...init, signal });
-      if ((res.status === 429 || res.status === 503) && attempt < RETRY_DELAYS_MS.length) {
-        const jitter = Math.floor(Math.random() * 200);
-        await sleep(RETRY_DELAYS_MS[attempt] + jitter, signal);
-        continue;
-      }
-      return res;
-    } catch (err) {
-      if (isAbortError(err)) throw err;
-      lastError = err instanceof Error ? err : new Error('Network connection error.');
-      if (attempt < RETRY_DELAYS_MS.length) {
-        const jitter = Math.floor(Math.random() * 200);
-        await sleep(RETRY_DELAYS_MS[attempt] + jitter, signal);
-        continue;
-      }
+  try {
+    const res = await fetch(`${API_BASE}${url}`, { ...init, signal });
+    // NEVER blindly retry 429 — server already ran Primary -> Flash-Lite cascade!
+    if (res.status === 503) {
+      await sleep(1500, signal);
+      return await fetch(`${API_BASE}${url}`, { ...init, signal });
     }
+    return res;
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    await sleep(1500, signal);
+    return await fetch(`${API_BASE}${url}`, { ...init, signal });
   }
-  throw lastError || new Error('Network error while connecting to AstroMind.');
 }
 
 async function postJson<T>(
@@ -312,7 +450,7 @@ async function postJson<T>(
   body: Record<string, unknown>,
   signal?: AbortSignal
 ): Promise<T> {
-  const res = await fetchWithRetry(
+  const res = await fetchWithSingleTransientRetry(
     url,
     {
       method: 'POST',
@@ -330,6 +468,10 @@ async function postJson<T>(
   }
 
   if (!res.ok) {
+    if (res.status === 429 || data.code === 'QUOTA_EXHAUSTED' || data.error === 'QUOTA_EXHAUSTED') {
+      const retrySec = typeof data.retryAfterSeconds === 'number' ? data.retryAfterSeconds : 30;
+      throw new QuotaCooldownError(retrySec);
+    }
     const serverErr = typeof data.error === 'string' ? data.error : undefined;
     throw new Error(friendlyBusyMessage(res.status, serverErr));
   }
@@ -345,7 +487,7 @@ async function streamSsePost(
   onChunk: (text: string) => void,
   signal?: AbortSignal
 ): Promise<void> {
-  const res = await fetchWithRetry(
+  const res = await fetchWithSingleTransientRetry(
     url,
     {
       method: 'POST',
@@ -356,14 +498,16 @@ async function streamSsePost(
   );
 
   if (!res.ok || !res.body) {
-    let serverErr: string | undefined;
+    let errData: { error?: string; code?: string; retryAfterSeconds?: number } = {};
     try {
-      const errData = (await res.json()) as { error?: string };
-      serverErr = errData.error;
+      errData = (await res.json()) as typeof errData;
     } catch {
-      serverErr = undefined;
+      errData = {};
     }
-    throw new Error(friendlyBusyMessage(res.status, serverErr));
+    if (res.status === 429 || errData.code === 'QUOTA_EXHAUSTED' || errData.error === 'QUOTA_EXHAUSTED') {
+      throw new QuotaCooldownError(errData.retryAfterSeconds || 30);
+    }
+    throw new Error(friendlyBusyMessage(res.status, errData.error));
   }
 
   const reader = res.body.getReader();
@@ -389,7 +533,16 @@ async function streamSsePost(
         const payload = line.slice(5).trim();
         if (!payload) continue;
         try {
-          const parsed = JSON.parse(payload) as { text?: string; error?: string; done?: boolean };
+          const parsed = JSON.parse(payload) as {
+            text?: string;
+            error?: string;
+            code?: string;
+            retryAfterSeconds?: number;
+            done?: boolean;
+          };
+          if (parsed.code === 'QUOTA_EXHAUSTED' || parsed.error === 'QUOTA_EXHAUSTED') {
+            throw new QuotaCooldownError(parsed.retryAfterSeconds || 30);
+          }
           if (parsed.error) {
             throw new Error(parsed.error);
           }
@@ -398,10 +551,10 @@ async function streamSsePost(
             onChunk(parsed.text);
           }
         } catch (parseErr) {
+          if (parseErr instanceof QuotaCooldownError) throw parseErr;
           if (parseErr instanceof Error && !parseErr.message.includes('JSON')) {
             throw parseErr;
           }
-          // Ignore partial SSE JSON frame
         }
       }
     }
@@ -480,20 +633,20 @@ export async function fetchPredictionsReport(params: {
   signal?: AbortSignal;
 }): Promise<MultiDimensionalReport> {
   if (!params.forceRefresh) {
-    const cached = getCachedAiReport<MultiDimensionalReport>(params.cacheKey);
+    const cached = readPersistentCache<MultiDimensionalReport>(params.cacheKey);
     if (cached) return cached;
   }
   const data = await postJson<{ report: MultiDimensionalReport }>(
     '/api/astro/predictions',
     {
-      profile: params.profile,
-      chartSummary: params.chartSummary,
+      profile: compactPayload(params.profile),
+      chartSummary: compactPayload(params.chartSummary),
       language: params.language,
     },
     params.signal
   );
   if (!data?.report) throw new Error('Predictions report could not be generated.');
-  setCachedAiReport(params.cacheKey, data.report);
+  writePersistentCache(params.cacheKey, data.report);
   return data.report;
 }
 
@@ -524,7 +677,7 @@ export async function streamPersonalLifeBiography(params: {
   signal?: AbortSignal;
 }): Promise<PersonalLifeBiographyReport> {
   if (!params.forceRefresh) {
-    const cached = getCachedAiReport<PersonalLifeBiographyReport>(params.cacheKey);
+    const cached = readPersistentCache<PersonalLifeBiographyReport>(params.cacheKey);
     if (cached) return cached;
   }
 
@@ -532,8 +685,8 @@ export async function streamPersonalLifeBiography(params: {
   await streamSsePost(
     '/api/astro/life-biography-stream',
     {
-      profile: params.profile,
-      lifeFingerprint: params.lifeFingerprint,
+      profile: compactPayload(params.profile),
+      lifeFingerprint: compactPayload(params.lifeFingerprint),
       language: params.language,
     },
     (chunk) => {
@@ -552,7 +705,7 @@ export async function streamPersonalLifeBiography(params: {
     ...parsed,
     generatedAt: new Date().toISOString(),
   };
-  setCachedAiReport(params.cacheKey, report);
+  writePersistentCache(params.cacheKey, report);
   return report;
 }
 
@@ -571,6 +724,7 @@ export interface UniqueMarriageReportPayload {
 
 export async function fetchUniqueMarriageReport(params: {
   cacheKey: string;
+  forceRefresh?: boolean;
   brideName: string;
   groomName: string;
   language: Language;
@@ -579,8 +733,10 @@ export async function fetchUniqueMarriageReport(params: {
   coupleFingerprint: Record<string, unknown>;
   signal?: AbortSignal;
 }): Promise<UniqueMarriageReportPayload> {
-  const cached = getCachedAiReport<UniqueMarriageReportPayload>(params.cacheKey);
-  if (cached) return cached;
+  if (!params.forceRefresh) {
+    const cached = readPersistentCache<UniqueMarriageReportPayload>(params.cacheKey);
+    if (cached) return cached;
+  }
   const data = await postJson<{ report: UniqueMarriageReportPayload }>(
     '/api/astro/marriage-unique-report',
     {
@@ -589,12 +745,12 @@ export async function fetchUniqueMarriageReport(params: {
       language: params.language,
       verdict: params.verdict,
       overallScore: params.overallScore,
-      coupleFingerprint: params.coupleFingerprint,
+      coupleFingerprint: compactPayload(params.coupleFingerprint),
     },
     params.signal
   );
   if (!data?.report) throw new Error('Could not generate personalized marriage report.');
-  setCachedAiReport(params.cacheKey, data.report);
+  writePersistentCache(params.cacheKey, data.report);
   return data.report;
 }
 
@@ -704,7 +860,7 @@ export interface AdminPinStatus {
 }
 
 export async function getAdminPinStatus(): Promise<AdminPinStatus> {
-  const res = await fetchWithRetry('/api/admin/status', { method: 'GET' });
+  const res = await fetchWithSingleTransientRetry('/api/admin/status', { method: 'GET' });
   if (!res.ok) return { configured: false, source: 'unconfigured' };
   return (await res.json()) as AdminPinStatus;
 }
@@ -715,4 +871,97 @@ export async function setupAdminPin(pin: string): Promise<{ token: string }> {
 
 export async function verifyAdminPin(pin: string): Promise<{ token: string }> {
   return postJson<{ token: string }>('/api/admin/verify-pin', { pin });
+}
+
+export interface ClientObjectionSolution {
+  honestValidation: string;
+  rootCauseType: 'Timing' | 'Strategy' | 'Both';
+  rootCauseExplanation: string;
+  exactWindow: string;
+  actionSteps: string[];
+  startWaitExecute: {
+    waitUntil: string;
+    startNow: string;
+    executeWindow: string;
+  };
+  prayerNote?: string;
+}
+
+export async function solveClientObjection(params: {
+  objection: string;
+  profile: Record<string, unknown>;
+  chartSummary: Record<string, unknown>;
+  language: Language;
+  signal?: AbortSignal;
+}): Promise<ClientObjectionSolution> {
+  const cleaned = params.objection.trim();
+  if (!cleaned) {
+    throw new Error('Please describe your real problem or question.');
+  }
+  const data = await postJson<{ solution: ClientObjectionSolution }>(
+    '/api/astro/solve-objection',
+    {
+      objection: cleaned,
+      profile: compactPayload(params.profile),
+      chartSummary: compactPayload(params.chartSummary),
+      language: params.language,
+    },
+    params.signal
+  );
+  if (!data?.solution) {
+    throw new Error('Could not prepare your action plan right now. Please try again.');
+  }
+  return data.solution;
+}
+
+export async function streamManifestationGoalPlan(params: {
+  wish: string;
+  profile: Record<string, unknown>;
+  manifestationContext: Record<string, unknown>;
+  language: Language;
+  onProgress?: (charsReceived: number) => void;
+  signal?: AbortSignal;
+}): Promise<ManifestationGoalPlan> {
+  const cleanedWish = params.wish.trim();
+  if (!cleanedWish) {
+    throw new Error('Please enter what you want to manifest.');
+  }
+
+  let buffer = '';
+  await streamSsePost(
+    '/api/astro/manifestation-goal-stream',
+    {
+      wish: cleanedWish,
+      profile: compactPayload(params.profile),
+      manifestationContext: compactPayload(params.manifestationContext),
+      language: params.language,
+    },
+    (chunk) => {
+      buffer += chunk;
+      params.onProgress?.(buffer.length);
+    },
+    params.signal
+  );
+
+  const parsed = safeParseClientJson<Omit<ManifestationGoalPlan, 'wish' | 'generatedAt'>>(buffer);
+  if (
+    !parsed ||
+    !parsed.personalScript ||
+    !Array.isArray(parsed.dailyPracticeSteps) ||
+    !Array.isArray(parsed.realWorldActions)
+  ) {
+    throw new Error('Could not complete your manifestation plan right now. Please tap Retry.');
+  }
+
+  return {
+    wish: cleanedWish,
+    speedVerdict: parsed.speedVerdict || 'Steady Step-by-Step',
+    timelineNote: parsed.timelineNote || '',
+    innerBlock: parsed.innerBlock || '',
+    dailyPracticeSteps: parsed.dailyPracticeSteps,
+    personalScript: parsed.personalScript,
+    realWorldActions: parsed.realWorldActions,
+    bestTimeReminder: parsed.bestTimeReminder || '',
+    generatedAt: new Date().toISOString(),
+  };
 }

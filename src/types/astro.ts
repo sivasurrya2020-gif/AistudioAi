@@ -456,6 +456,64 @@ export interface GranularScoreBreakdown {
   severeDealbreakerReason: string | null;
 }
 
+export interface DualLagnaOverlayPlanet {
+  planet: PlanetId;
+  fromPartner: 'Bride' | 'Groom';
+  targetHouse: number; // 1..12 in partner's Lagna chart
+  theme: 'bhagya_rise' | 'harmony_support' | 'growth_drive' | 'karmic_lesson' | 'drain_friction';
+  note: string;
+}
+
+export interface IndividualMarriageCapacityAudit {
+  lagnaSign: string;
+  lagnaLord: PlanetId;
+  lagnaLordD1Dignity: Dignity;
+  lagnaLordD9Rasi: string;
+  lagnaLordD9Score: number;
+  auditedHouses: {
+    house: 1 | 2 | 4 | 5 | 7 | 8 | 12;
+    label: string;
+    d1Score: number;
+    d9Score: number;
+  }[];
+  closenessVsFreedom: 'closeness_seeking' | 'balanced' | 'independence_driven';
+  stubbornnessScore: number; // 0..100
+  financialDisciplineScore: number; // 0..100
+  loyaltyScore: number; // 0..100
+  longevityResilienceScore: number; // 0..100
+  summaryTraits: string[];
+}
+
+export interface DualLagnaKattamSynastry {
+  lagnaAxis: string; // e.g. '1/7', '5/9', '6/8', '2/12'
+  lagnaAxisDistance: number; // 1..12 from bride Lagna to groom Lagna
+  lagnaAxisQuality: 'Magnetic' | 'Harmonious' | 'Neutral' | 'Friction' | 'Heavy Clash';
+  lagnaAxisNote: string;
+  brideLagnaLord: PlanetId;
+  groomLagnaLord: PlanetId;
+  mutualFriendship: 'Best Friends' | 'Friends' | 'Neutral' | 'Enemies';
+  naturalRelation: 'Best Friends' | 'Friends' | 'Neutral' | 'Enemies';
+  temporalRelation: 'Temporal Friend' | 'Temporal Enemy';
+  brideToGroomInD1: number; // house distance
+  brideLordD1Dignity: Dignity;
+  groomLordD1Dignity: Dignity;
+  brideLordD9Dignity: Dignity;
+  groomLordD9Dignity: Dignity;
+  crossKattamGroomInBride: DualLagnaOverlayPlanet[];
+  crossKattamBrideInGroom: DualLagnaOverlayPlanet[];
+  bhagyaRiseCount: number;
+  frictionDrainCount: number;
+  netKattamOverlayScore: number; // 0..100
+  dualLagnaScore: number; // 0..100
+  capacityHarmonyScore: number; // 0..100
+  kattaAdjustmentPts: number; // -7.5..+7.5 integrated into 60-pt Katta weight
+  brideCapacity: IndividualMarriageCapacityAudit;
+  groomCapacity: IndividualMarriageCapacityAudit;
+  dailyCollisionNote: string;
+  postMarriageShiftBride: string;
+  postMarriageShiftGroom: string;
+}
+
 export interface CompatibilityResult {
   overallScore: number; // 0..100
   verdict: 'YES' | 'NO';
@@ -475,6 +533,7 @@ export interface CompatibilityResult {
   d1d9Harmony: D1D9HarmonySummary;
   aToZReport: MarriagePillarItem[];
   granularBreakdown: GranularScoreBreakdown;
+  dualLagnaSynastry?: DualLagnaKattamSynastry;
   coupleFingerprint?: Record<string, unknown>;
   realLifePositives: string[];
   realLifeNegatives: string[];
@@ -613,6 +672,7 @@ export type AppTab =
   | 'dasa'
   | 'prashna'
   | 'marriage'
+  | 'manifestation'
   | 'scanner'
   | 'muhurtham'
   | 'chat'
@@ -865,6 +925,29 @@ export interface PersonalityEvolutionHidden {
   };
 }
 
+export interface ConcreteBehaviorSignals {
+  coreStrengths: string[];
+  uncomfortableBlindSpots: string[];
+  childhoodRealities: {
+    economicTone: string;
+    parentalDynamic: string;
+    siblingOrRelativeFriction: string;
+    schoolCollegeTruth: string;
+  };
+  sharpPastEventThemes: {
+    ageRange: string;
+    yearRange: string;
+    theme: 'money_loss_or_betrayal' | 'heartbreak_or_trust_break' | 'study_or_career_detour' | 'sudden_isolation' | 'proud_breakthrough';
+    note: string;
+  }[];
+  presentStuckReality: {
+    primaryPainPoint: string;
+    hiddenLeakOrTrap: string;
+    whyItFeelsHeavyNow: string;
+    exactShiftTrigger: string;
+  };
+}
+
 export interface PersonalLifeFingerprint {
   computedAtIso: string;
   birthYear: number;
@@ -878,6 +961,7 @@ export interface PersonalLifeFingerprint {
   homeEnvironment: HomeEnvironmentProfile;
   educationProfile: EducationHiddenProfile;
   personalityEvolution: PersonalityEvolutionHidden;
+  concreteBehaviorSignals?: ConcreteBehaviorSignals;
   presentSnapshot: {
     todayLabel: string;
     currentMahaRange: string;
@@ -949,6 +1033,92 @@ export interface PersonalLifeBiographyReport {
     futureSelf: BiographyPersonalityStage;
   };
   generatedAt: string;
+}
+
+// Manifestation Studio: Hidden Chart-Wired Wish-Fulfilment Engine
+export type ManifestationTechniqueId =
+  | 'night_visualization'
+  | 'clarity_scripting'
+  | 'spoken_conviction'
+  | 'action_anchoring'
+  | 'brahma_muhurtham_release';
+
+export interface ManifestationWiringScores {
+  eleventhHouseScore: number; // 0..100 desire fulfilment speed
+  fifthHouseScore: number; // 0..100 creative intention focus
+  moonAndTwelfthScore: number; // 0..100 subconscious absorption
+  overthinkingRiskScore: number; // 0..100 desperation / anxiety risk
+  secondHouseSpeechScore: number; // 0..100 spoken conviction (Vaak)
+  thirdHouseMercuryScore: number; // 0..100 scripting / hand-to-mind clarity
+  identityActionScore: number; // 0..100 1st/9th/10th discipline & execution
+  currentTimingScore: number; // 0..100 active Dasa + Gochara speed
+  notes: string[];
+}
+
+export interface ManifestationProfile {
+  primaryTechniqueId: ManifestationTechniqueId;
+  primaryTechniqueTitle: string;
+  whyItWorksForYou: string;
+  dailyDuration: string;
+  bestTimeOfDay: string;
+  doDailySteps: string[];
+  stopDoingList: string[];
+  timeWastingTechniques: {
+    title: string;
+    whyItBackfires: string;
+  }[];
+  phaseMode: 'fast_track' | 'steady' | 'foundation';
+  phaseLabel: string;
+  phaseSummary: string;
+  goldenMonths: string[];
+  brahmaMuhurthamAnchor: {
+    deity: string;
+    timeWindow: string;
+    message: string;
+  };
+  debugWiring: ManifestationWiringScores & {
+    eleventhDetail: string;
+    fifthDetail: string;
+    twelfthDetail: string;
+    secondDetail: string;
+    thirdDetail: string;
+    timingDetail: string;
+    d9MaturityDetail: string;
+  };
+}
+
+export interface ManifestationGoalPlan {
+  wish: string;
+  speedVerdict: 'Fast-Track Window' | 'Steady Step-by-Step' | 'Foundation Phase';
+  timelineNote: string;
+  innerBlock: string;
+  dailyPracticeSteps: string[];
+  personalScript: string;
+  realWorldActions: string[];
+  bestTimeReminder: string;
+  generatedAt: string;
+}
+
+export interface SavedManifestationWish {
+  id: string;
+  wish: string;
+  personalScript: string;
+  techniqueTitle: string;
+  speedVerdict: string;
+  timelineNote: string;
+  realWorldActions: string[];
+  streakDays: number;
+  lastCheckedDate: string | null; // YYYY-MM-DD
+  manifested: boolean;
+  manifestedAt?: string;
+  createdAt: string;
+}
+
+export interface ManifestationCallContext {
+  profile: ManifestationProfile;
+  activeWish?: string;
+  activeScript?: string;
+  activeWishesCount: number;
 }
 
 

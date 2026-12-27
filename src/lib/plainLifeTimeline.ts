@@ -226,7 +226,7 @@ function buildCopyForPhase(
     const map = {
       career: {
         headline: 'தொழில் உயர்வு & அங்கீகாரக் காலம்',
-        overview: 'உங்கள் உழைப்புக்கு உண்மையான பலனும் மரியாதையும் கிடைக்கும் வலுவான காலகட்டம் இது.',
+        overview: 'தாமதமான பதவி, சம்பள உயர்வு மற்றும் பொறுப்பு மாற்றங்கள் நேரடியாகக் கைகூடும் காலகட்டம் இது.',
         wins: [
           'வேலை அல்லது வியாபாரத்தில் புதிய பொறுப்புகள், பதவி உயர்வு அல்லது நல்ல மாற்றம் கிடைக்கும்.',
           'வருமானம் சீராக உயர்ந்து, சேமிப்பும் நம்பிக்கையும் அதிகரிக்கும்.',
@@ -338,7 +338,7 @@ function buildCopyForPhase(
     const map = {
       career: {
         headline: 'Career Rise & Recognition Time',
-        overview: 'Unga hard work-ku real reward-um respect-um kidaikkira strong period idhu.',
+        overview: 'Delayed promotions, pay upgrades, and sharper authority actually start landing in this window.',
         wins: [
           'Job illana business-la new responsibility, promotion, or nalla upgrade chance varum.',
           'Income steady-a increase aagi savings & confidence romba strong aagum.',
@@ -450,7 +450,7 @@ function buildCopyForPhase(
   const map = {
     career: {
       headline: 'Career Rise & Recognition Window',
-      overview: 'A strong forward-moving stretch where your hard work finally draws real respect and rewards.',
+      overview: 'Delayed role upgrades, stronger pay, and real decision-making authority open up cleanly here.',
       wins: [
         'Fresh job offers, promotions, or meaningful business growth open up.',
         'Income rises steadily and your long-term confidence grows stronger.',
@@ -536,11 +536,11 @@ function buildCopyForPhase(
     },
     rest: {
       headline: 'Patience & Protection Period',
-      overview: 'Nothing to fear — this is simply a slower stretch designed to protect your energy and refine your decisions.',
+      overview: 'A tight stretch where rushed bets, unreturned loans, and blunt arguments backfire fast — protect cash and energy first.',
       wins: [
-        'You see very clearly who genuinely supports you and who does not.',
-        'Inner patience, wisdom, and emotional resilience grow deeply.',
-        'Staying calm now helps you sidestep costly mistakes later.',
+        'Masks drop clearly — you spot exactly who shows up vs. who only talks.',
+        'Cutting draining commitments now prevents a much bigger setback later.',
+        'Calm documentation and patience save real money and reputation.',
       ],
       cautions: [
         'Unexpected expenses or slower paperwork/approvals may test your patience.',

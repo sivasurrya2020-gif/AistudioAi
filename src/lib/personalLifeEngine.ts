@@ -1,4 +1,5 @@
 import {
+  ConcreteBehaviorSignals,
   Dignity,
   EducationHiddenProfile,
   HomeEnvironmentProfile,
@@ -535,6 +536,193 @@ function computePersonalityEvolution(
   };
 }
 
+function computeConcreteBehaviorSignals(
+  chart: JathagamChart,
+  mother: ParentHiddenProfile,
+  father: ParentHiddenProfile,
+  home: HomeEnvironmentProfile,
+  education: EducationHiddenProfile,
+  spotlightPast: LifeTimelineEntry[],
+  currentFav: number,
+  closingPhaseDate: string,
+  nextPhaseStartDate: string
+): ConcreteBehaviorSignals {
+  const moon = getPlanet(chart, 'Moon');
+  const lagnaLord = getPlanet(chart, chart.lagna.lord);
+  const venus = getPlanet(chart, 'Venus');
+  const mars = getPlanet(chart, 'Mars');
+  const saturn = getPlanet(chart, 'Saturn');
+  const rahu = getPlanet(chart, 'Rahu');
+  const jupiter = getPlanet(chart, 'Jupiter');
+  const h2 = chart.houses.find((h) => h.houseNumber === 2)!;
+  const h3 = chart.houses.find((h) => h.houseNumber === 3)!;
+  const h11 = chart.houses.find((h) => h.houseNumber === 11)!;
+  const moonAff = getCoOccupantsAndAspects(chart, moon);
+  const lagnaAff = getCoOccupantsAndAspects(chart, lagnaLord);
+
+  // 1. Sharp real-life strengths (zero clichés)
+  const coreStrengths: string[] = [];
+  if (['Exalted', 'Own', 'Friendly'].includes(lagnaLord.dignity)) {
+    coreStrengths.push('Recovers quietly from setbacks and rebuilds without begging for sympathy');
+  } else {
+    coreStrengths.push('Spots hidden motives and red flags faster than people around them realize');
+  }
+  if (getShadbalaPct(chart, 'Mercury') >= 56 || [3, 6, 10, 11].includes(getPlanet(chart, 'Mercury').house)) {
+    coreStrengths.push('Learns fast under real-world pressure — solves practical messes others freeze on');
+  }
+  if (['Exalted', 'Own', 'Friendly'].includes(saturn.dignity) || [3, 6, 10, 11].includes(saturn.house)) {
+    coreStrengths.push('Outlasts impatient competitors once fully committed to one clear goal');
+  }
+  if (['Exalted', 'Own', 'Friendly'].includes(jupiter.dignity)) {
+    coreStrengths.push('Natural credibility — people instinctively trust their judgment in tough calls');
+  }
+  if (coreStrengths.length < 3) {
+    coreStrengths.push('Protects dignity fiercely — never easily bought or manipulated by empty flattery');
+  }
+
+  // 2. Uncomfortable real-life blind spots & flaws (hyper-specific)
+  const uncomfortableBlindSpots: string[] = [];
+  if (
+    h11.occupants.some((p) => ['Rahu', 'Saturn', 'Ketu', 'Mars'].includes(p)) ||
+    DUSTHANA_HOUSES.includes(h11.lordHouse) ||
+    moonAff.supportedBy.includes('Jupiter')
+  ) {
+    uncomfortableBlindSpots.push(
+      'Over-trusts charismatic friends or verbal promises -> repeated money leakage or delayed repayment'
+    );
+  }
+  if (moonAff.afflictedBy.includes('Mars') || mars.house === 1 || mars.house === 2 || mars.house === 7) {
+    uncomfortableBlindSpots.push(
+      'Bottles frustration politely until one small trigger snaps -> sharp words followed by quiet regret'
+    );
+  }
+  if (rahu.house === 1 || rahu.house === 5 || rahu.house === 10 || lagnaAff.afflictedBy.includes('Rahu')) {
+    uncomfortableBlindSpots.push(
+      'Starts big plans on adrenaline then loses focus mid-way when results feel slow'
+    );
+  }
+  if (DUSTHANA_HOUSES.includes(moon.house) || mother.sacrificeOrStruggleScore >= 60 || h2.occupants.includes('Saturn')) {
+    uncomfortableBlindSpots.push(
+      'Struggles to say a firm "no" to family expectations even while quietly draining own energy or savings'
+    );
+  }
+  if (['Debilitated', 'Enemy'].includes(venus.dignity) || [6, 8, 12].includes(venus.house)) {
+    uncomfortableBlindSpots.push(
+      'Ignores early gut warnings in relationships or spending because of wanting peace right now'
+    );
+  }
+  if (uncomfortableBlindSpots.length < 3) {
+    uncomfortableBlindSpots.push(
+      'Overthinks worst-case scenarios in silence instead of asking for direct feedback early'
+    );
+  }
+
+  // 3. Sharp childhood & parent realities (ages 0–16)
+  const economicTone =
+    home.financialSwingScore >= 62
+      ? 'Tight budgets or sudden money swings in ages 0–16 made them hyper-aware of cash security early'
+      : home.childhoodStabilityScore >= 68
+        ? 'Stable middle-ground home comfort, though money was tied strictly to discipline and future safety'
+        : 'Practical household where every big spend required careful discussion and quiet compromise';
+
+  const parentalDynamic =
+    mother.bondStyle === 'complex_distant' || father.bondStyle === 'complex_distant'
+      ? 'Emotional distance or unspoken tension with at least one parent taught early self-protection'
+      : father.strictnessScore >= 66 && mother.warmthScore >= 58
+        ? 'Warm protective mother buffering a strict, duty-focused, slow-to-praise father'
+        : mother.sacrificeOrStruggleScore >= 64
+          ? 'Parents carried silent stress/sacrifices behind closed doors — praise felt rarer than expectations'
+          : 'Supportive household with protective oversight that sometimes limited independent risk-taking';
+
+  const h3Malefics = h3.occupants.filter((p) => ['Saturn', 'Mars', 'Rahu', 'Ketu'].includes(p)).length;
+  const siblingOrRelativeFriction =
+    h3Malefics >= 1 || DUSTHANA_HOUSES.includes(h3.lordHouse)
+      ? 'Recurring comparison, jealousy, or misunderstanding with siblings, cousins, or close relatives'
+      : 'Quiet sense of being the more responsible one among peers, cousins, or relatives';
+
+  const schoolCollegeTruth =
+    education.distractionRiskAges.length > 0
+      ? `Sharp mind that drifted from boring theory during ${education.distractionRiskAges[0]} — thrived far more on hands-on skill than rote exams`
+      : education.learningStyle === 'practical_street_smart'
+        ? 'Street-smart practical learner who picked up real-world survival skills faster than textbook lessons'
+        : 'Capable of intense focus when motivated, though emotional pressure at home swung exam consistency';
+
+  // 4. Distinct high-impact past event themes (zero vague "ups and downs")
+  const sharpPastEventThemes: ConcreteBehaviorSignals['sharpPastEventThemes'] = spotlightPast.map((w) => {
+    const focus = w.domainFocus.toLowerCase();
+    let theme: ConcreteBehaviorSignals['sharpPastEventThemes'][number]['theme'] = 'study_or_career_detour';
+    let note = 'Sharp course-change forced rethinking plans from scratch.';
+
+    if (w.category === 'success') {
+      theme = 'proud_breakthrough';
+      note = focus.includes('money') || focus.includes('career')
+        ? 'Visible win, income step-up, or respect earned strictly through own effort.'
+        : 'Clear confidence boost where stalled efforts finally opened up.';
+    } else if (w.category === 'trauma') {
+      if (focus.includes('relationship') || focus.includes('heart')) {
+        theme = 'heartbreak_or_trust_break';
+        note = 'Deep trust break or silent heartbreak that permanently changed how they guard feelings.';
+      } else if (focus.includes('money')) {
+        theme = 'money_loss_or_betrayal';
+        note = 'Financial squeeze or misplaced trust that burned hard-earned money and stung deeply.';
+      } else {
+        theme = 'sudden_isolation';
+        note = 'Heavy emotional loneliness — felt surrounded by people yet unable to explain inner pressure.';
+      }
+    } else if (focus.includes('money')) {
+      theme = 'money_loss_or_betrayal';
+      note = 'Money stuck, unreturned loan, or costly wrong commitment.';
+    } else if (focus.includes('home') || focus.includes('studies')) {
+      theme = 'study_or_career_detour';
+      note = 'Disrupted focus, delayed exam/career step, or unwanted location/stream shift.';
+    }
+
+    return {
+      ageRange: w.ageRangeLabel,
+      yearRange: w.yearRangeLabel,
+      theme,
+      note,
+    };
+  });
+
+  // 5. Brutally honest late 2026 / 2027 stuck reality
+  const transitPressure = chart.gochara.filter((t) => t.status === 'Challenging').length;
+  const primaryPainPoint =
+    currentFav <= -14
+      ? 'Mental exhaustion from carrying delayed results while everyone expects you to stay composed'
+      : currentFav <= 4
+        ? 'Career stagnation & feeling undervalued despite consistently doing the heavy lifting'
+        : 'Fear of making the wrong bold leap while balancing steady bills and rising expectations';
+
+  const hiddenLeakOrTrap =
+    home.financialSwingScore >= 58 || h2.occupants.includes('Rahu')
+      ? 'Money leakage through unplanned obligations, family rescue spends, or chasing quick fixes'
+      : transitPressure >= 3
+        ? 'Waiting for perfect external certainty instead of trimming one draining commitment right now'
+        : 'Spreading energy across too many backup plans instead of committing sharply to the strongest lane';
+
+  const whyItFeelsHeavyNow = `Old expectations and unfinished pressure are closing out up to ${closingPhaseDate} (${transitPressure} active pressure zones).`;
+  const exactShiftTrigger = `Real traction and breathing room open once you pivot smartly approaching ${nextPhaseStartDate}.`;
+
+  return {
+    coreStrengths: coreStrengths.slice(0, 4),
+    uncomfortableBlindSpots: uncomfortableBlindSpots.slice(0, 4),
+    childhoodRealities: {
+      economicTone,
+      parentalDynamic,
+      siblingOrRelativeFriction,
+      schoolCollegeTruth,
+    },
+    sharpPastEventThemes,
+    presentStuckReality: {
+      primaryPainPoint,
+      hiddenLeakOrTrap,
+      whyItFeelsHeavyNow,
+      exactShiftTrigger,
+    },
+  };
+}
+
 // =====================================================================
 // LRU CACHE FOR DETERMINISTIC PERSONAL LIFE FINGERPRINT
 // =====================================================================
@@ -652,6 +840,20 @@ export function buildPersonalLifeFingerprint(
   const toneFromScore = (s: number): 'growth' | 'pressure' | 'transition' | 'building' =>
     s >= 20 ? 'growth' : s <= -16 ? 'pressure' : s >= -4 ? 'building' : 'transition';
 
+  const closingPhaseDate = formatMonthYear(chart.currentDasa.bhukti.endDate);
+  const nextPhaseStartDate = nextEntry ? formatMonthYear(nextEntry.startDate) : closingPhaseDate;
+  const concreteBehaviorSignals = computeConcreteBehaviorSignals(
+    chart,
+    motherProfile,
+    fatherProfile,
+    homeEnvironment,
+    educationProfile,
+    spotlightPastWindows,
+    currentScored.favorability,
+    closingPhaseDate,
+    nextPhaseStartDate
+  );
+
   const result: PersonalLifeFingerprint = {
     computedAtIso: nowDate.toISOString(),
     birthYear,
@@ -665,6 +867,7 @@ export function buildPersonalLifeFingerprint(
     homeEnvironment,
     educationProfile,
     personalityEvolution,
+    concreteBehaviorSignals,
     presentSnapshot: {
       todayLabel: nowDate.toLocaleDateString('en-US', {
         month: 'long',
@@ -676,8 +879,8 @@ export function buildPersonalLifeFingerprint(
       currentBhuktiRange: `${formatMonthYear(chart.currentDasa.bhukti.startDate)} – ${formatMonthYear(chart.currentDasa.bhukti.endDate)}`,
       currentAntaraRange: `${formatMonthYear(chart.currentDasa.antara.startDate)} – ${formatMonthYear(chart.currentDasa.antara.endDate)}`,
       currentChapterTone: toneFromScore(currentScored.favorability),
-      closingPhaseDate: formatMonthYear(chart.currentDasa.bhukti.endDate),
-      nextPhaseStartDate: nextEntry ? formatMonthYear(nextEntry.startDate) : formatMonthYear(chart.currentDasa.bhukti.endDate),
+      closingPhaseDate,
+      nextPhaseStartDate,
       nextPhaseTone: nextEntry ? toneFromScore(nextEntry.favorabilityScore) : 'building',
     },
   };
@@ -747,5 +950,6 @@ export function buildCompactLifeFingerprintForAI(fp: PersonalLifeFingerprint): R
       presentTraits: fp.personalityEvolution.present.coreMarkers,
       futureTraits: fp.personalityEvolution.future.maturationMarkers,
     },
+    concreteBehaviorSignals: fp.concreteBehaviorSignals,
   };
 }

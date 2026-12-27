@@ -11,8 +11,15 @@ import {
   ScanLine,
   Sparkles,
   UserCircle2,
+  Wand2,
 } from 'lucide-react';
-import { AppTab, BirthProfile, Language, MarriageCallContext } from './types/astro';
+import {
+  AppTab,
+  BirthProfile,
+  Language,
+  ManifestationCallContext,
+  MarriageCallContext,
+} from './types/astro';
 import { UI_LABELS } from './lib/constants';
 import { calculateJathagam } from './lib/vedicEngine';
 import { CosmicBackdrop } from './components/CosmicBackdrop';
@@ -44,6 +51,11 @@ const LiveChatView = lazy(() =>
 );
 const LiveVoiceView = lazy(() =>
   import('./components/LiveVoiceView').then((m) => ({ default: m.LiveVoiceView }))
+);
+const ManifestationStudioView = lazy(() =>
+  import('./components/ManifestationStudioView').then((m) => ({
+    default: m.ManifestationStudioView,
+  }))
 );
 const AdminPinModal = lazy(() => import('./components/AdminPinModal'));
 
@@ -85,6 +97,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('jathagam');
   const [showAddModal, setShowAddModal] = useState(false);
   const [marriageCallContext, setMarriageCallContext] = useState<MarriageCallContext | null>(null);
+  const [manifestationCallContext, setManifestationCallContext] =
+    useState<ManifestationCallContext | null>(null);
 
   // Admin session token lives strictly in React memory (never persisted in browser storage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -185,6 +199,7 @@ export default function App() {
   const navItems: { id: AppTab; label: string; icon: typeof LayoutGrid }[] = [
     { id: 'jathagam', label: labels.jathagam, icon: LayoutGrid },
     { id: 'predictions', label: labels.predictions, icon: Sparkles },
+    { id: 'manifestation', label: labels.manifestation, icon: Wand2 },
     { id: 'dasa', label: labels.dasa, icon: Compass },
     { id: 'prashna', label: labels.prashna, icon: Flame },
     { id: 'marriage', label: labels.marriage, icon: HeartHandshake },
@@ -200,9 +215,9 @@ export default function App() {
 
       <div className="relative z-10 flex min-h-screen">
         {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex lg:w-[268px] lg:shrink-0 lg:flex-col lg:justify-between border-r border-white/[0.08] bg-[#060916]/75 backdrop-blur-xl sticky top-0 h-screen p-5">
+        <aside className="hidden lg:flex lg:w-72 lg:shrink-0 lg:flex-col lg:justify-between border-r border-white/[0.08] bg-[#060916]/75 backdrop-blur-xl sticky top-0 h-screen p-4">
           <div className="flex min-h-0 flex-1 flex-col">
-            <div className="mb-6 shrink-0 px-1">
+            <div className="mb-6 shrink-0 px-1.5">
               <button
                 type="button"
                 onClick={handleLogoTap}
@@ -213,7 +228,7 @@ export default function App() {
               </button>
             </div>
 
-            <nav className="cosmic-scroll min-h-0 flex-1 space-y-1 overflow-y-auto pr-1 pb-3">
+            <nav className="cosmic-scroll min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5 pb-3">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -222,14 +237,14 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setActiveTab(item.id)}
-                    className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition whitespace-nowrap ${
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-[13.5px] leading-snug font-medium transition whitespace-nowrap ${
                       active
                         ? 'bg-[#E5C158]/14 text-[#F9E8B0] border border-[#E5C158]/28'
                         : 'border border-transparent text-slate-300 hover:bg-white/[0.04] hover:text-white'
                     }`}
                   >
                     <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#E5C158]' : 'text-slate-400'}`} />
-                    <span className="truncate">{item.label}</span>
+                    <span>{item.label}</span>
                   </button>
                 );
               })}
@@ -352,6 +367,18 @@ export default function App() {
                   adminDebugUnlocked={adminDebugUnlocked}
                 />
               )}
+              {activeTab === 'manifestation' && (
+                <ManifestationStudioView
+                  profile={activeProfile}
+                  chart={chart}
+                  adminDebugUnlocked={adminDebugUnlocked}
+                  onOpenManifestationCall={(ctx) => {
+                    setMarriageCallContext(null);
+                    setManifestationCallContext(ctx);
+                    setActiveTab('voice');
+                  }}
+                />
+              )}
               {activeTab === 'dasa' && (
                 <DasaGocharaView profile={activeProfile} chart={chart} />
               )}
@@ -363,6 +390,7 @@ export default function App() {
                   activeProfile={activeProfile}
                   adminDebugUnlocked={adminDebugUnlocked}
                   onOpenMarriageCall={(ctx) => {
+                    setManifestationCallContext(null);
                     setMarriageCallContext(ctx);
                     setActiveTab('voice');
                   }}
@@ -384,6 +412,8 @@ export default function App() {
                   onChangeLanguage={handleLanguageChange}
                   marriageCallContext={marriageCallContext}
                   onClearMarriageCall={() => setMarriageCallContext(null)}
+                  manifestationCallContext={manifestationCallContext}
+                  onClearManifestationCall={() => setManifestationCallContext(null)}
                 />
               )}
             </Suspense>
@@ -401,13 +431,15 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`flex min-w-[54px] shrink-0 flex-col items-center justify-center rounded-xl px-2 py-1.5 text-[10px] transition ${
+              className={`flex min-w-[58px] shrink-0 flex-col items-center justify-center rounded-xl px-2 py-1.5 text-[10px] transition ${
                 active ? 'bg-[#E5C158]/16 text-[#F0D788]' : 'text-slate-400'
               }`}
               aria-label={item.label}
             >
               <Icon className="h-4 w-4" />
-              <span className="mt-0.5 max-w-[56px] truncate">{item.label.split(' ')[0]}</span>
+              <span className="mt-0.5 whitespace-nowrap">
+                {item.id === 'manifestation' ? item.label : item.label.split(' ')[0]}
+              </span>
             </button>
           );
         })}

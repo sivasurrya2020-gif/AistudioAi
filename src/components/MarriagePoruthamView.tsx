@@ -47,6 +47,8 @@ import { TimePicker12Hour } from './TimePicker12Hour';
 import { formatTime12Hour } from '../lib/timeFormat';
 import {
   acquireScopedAbort,
+  buildAstroCacheKey,
+  buildProfileHash,
   cancelScopedRequest,
   fetchBusinessMatchNarrative,
   fetchChildBlueprintNarrative,
@@ -213,7 +215,14 @@ export function MarriagePoruthamView({
     const controller = acquireScopedAbort('marriage-unique-report');
     setUniqueLoading(true);
     setUniqueError(null);
-    const cacheKey = `marriage_unique_${bride.dob}_${bride.tob}_${bride.place?.lat}_${groom.dob}_${groom.tob}_${groom.place?.lat}_${activeProfile.language}_${compat.overallScore}`;
+    const coupleHash = buildProfileHash({
+      dob: `${bride.dob}_${groom.dob}`,
+      tob: `${bride.tob}_${groom.tob}`,
+      lat: (bride.place?.lat ?? 0) + (groom.place?.lat ?? 0) * 10,
+      lng: (bride.place?.lng ?? 0) + (groom.place?.lng ?? 0) * 10,
+      ayanamsa: `${activeProfile.ayanamsa}_${compat.overallScore}`,
+    });
+    const cacheKey = buildAstroCacheKey(coupleHash, activeProfile.language, 'marriage_porutham');
     try {
       const r = await fetchUniqueMarriageReport({
         cacheKey,
@@ -1322,6 +1331,76 @@ export function MarriagePoruthamView({
                   </div>
                 </div>
               </div>
+
+              {/* D. Deep Dual Lagna & Full 12-House Cross-Kattam Synastry */}
+              {result.dualLagnaSynastry && (
+                <div className="space-y-3 rounded-xl border border-amber-300/25 bg-[#05060F]/70 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-mono text-[11px] uppercase tracking-wider text-[#E5C158]">
+                      D. Dual Lagna &amp; Full 12-House Cross-Kattam Synastry (Adj:{' '}
+                      {result.dualLagnaSynastry.kattaAdjustmentPts >= 0 ? '+' : ''}
+                      {result.dualLagnaSynastry.kattaAdjustmentPts} pts to Katta)
+                    </p>
+                    <span className="font-mono text-[11px] text-slate-300">
+                      Axis {result.dualLagnaSynastry.lagnaAxis} ({result.dualLagnaSynastry.lagnaAxisQuality}) · Lords{' '}
+                      {result.dualLagnaSynastry.brideLagnaLord} × {result.dualLagnaSynastry.groomLagnaLord} ={' '}
+                      {result.dualLagnaSynastry.mutualFriendship}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-lg border border-white/10 bg-white/[0.02] p-2.5">
+                      <p className="text-[10px] text-slate-400">Dual Lagna Score</p>
+                      <p className="font-mono text-sm font-semibold text-white">
+                        {result.dualLagnaSynastry.dualLagnaScore}%
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-white/[0.02] p-2.5">
+                      <p className="text-[10px] text-slate-400">Cross-Kattam Overlay</p>
+                      <p className="font-mono text-sm font-semibold text-[#F0D788]">
+                        {result.dualLagnaSynastry.netKattamOverlayScore}%
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-white/[0.02] p-2.5">
+                      <p className="text-[10px] text-slate-400">Capacity Harmony</p>
+                      <p className="font-mono text-sm font-semibold text-white">
+                        {result.dualLagnaSynastry.capacityHarmonyScore}%
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-white/[0.02] p-2.5">
+                      <p className="text-[10px] text-slate-400">Rise vs Drain</p>
+                      <p className="font-mono text-sm font-semibold text-emerald-300">
+                        +{result.dualLagnaSynastry.bhagyaRiseCount} / -{result.dualLagnaSynastry.frictionDrainCount}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 font-mono text-[10px]">
+                    <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 space-y-1">
+                      <p className="text-[#F9A8D4] font-semibold">Groom Planets → Bride 12-House Kattam</p>
+                      {result.dualLagnaSynastry.crossKattamGroomInBride.map((o, i) => (
+                        <p key={i} className="text-slate-300">
+                          {o.planet} → H{o.targetHouse} [{o.theme}]: {o.note}
+                        </p>
+                      ))}
+                      <p className="pt-1 text-amber-200">{result.dualLagnaSynastry.postMarriageShiftBride}</p>
+                    </div>
+                    <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 space-y-1">
+                      <p className="text-[#93C5FD] font-semibold">Bride Planets → Groom 12-House Kattam</p>
+                      {result.dualLagnaSynastry.crossKattamBrideInGroom.map((o, i) => (
+                        <p key={i} className="text-slate-300">
+                          {o.planet} → H{o.targetHouse} [{o.theme}]: {o.note}
+                        </p>
+                      ))}
+                      <p className="pt-1 text-amber-200">{result.dualLagnaSynastry.postMarriageShiftGroom}</p>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    <strong className="text-[#F0D788]">Daily Collision Pattern:</strong>{' '}
+                    {result.dualLagnaSynastry.dailyCollisionNote}
+                  </p>
+                </div>
+              )}
 
               {/* Raw Couple Fingerprint JSON */}
               <div className="space-y-2">
