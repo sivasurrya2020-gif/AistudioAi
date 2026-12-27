@@ -365,6 +365,8 @@ export function LiveVoiceView({
             },
             manifestationContext: {
               primaryTechniqueTitle: manifestationCallContext.profile.primaryTechniqueTitle,
+              masterFormulaHeadline: manifestationCallContext.profile.masterFormulaHeadline,
+              hiddenMainBlock: manifestationCallContext.profile.hiddenMainBlock,
               whyItWorksForYou: manifestationCallContext.profile.whyItWorksForYou,
               dailyDuration: manifestationCallContext.profile.dailyDuration,
               bestTimeOfDay: manifestationCallContext.profile.bestTimeOfDay,
@@ -373,6 +375,19 @@ export function LiveVoiceView({
               goldenMonths: manifestationCallContext.profile.goldenMonths,
               doDailySteps: manifestationCallContext.profile.doDailySteps,
               stopDoingList: manifestationCallContext.profile.stopDoingList,
+              setAagumTop3: manifestationCallContext.profile.setAagumTop3.map((t) => ({
+                name: t.name,
+                score: t.score,
+                why: t.whyForYou,
+              })),
+              setAagadhuAvoid: manifestationCallContext.profile.setAagadhuAvoid.map((t) => ({
+                name: t.name,
+                score: t.score,
+                why: t.whyForYou,
+              })),
+              fullMatrixSummary: manifestationCallContext.profile.techniquesMatrix
+                .map((t) => `${t.name}:${t.score}%(${t.tier})`)
+                .join('|'),
               brahmaMuhurthamAnchor: manifestationCallContext.profile.brahmaMuhurthamAnchor,
               activeWish: manifestationCallContext.activeWish,
               activeScript: manifestationCallContext.activeScript,

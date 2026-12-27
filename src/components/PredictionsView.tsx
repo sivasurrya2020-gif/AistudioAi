@@ -15,8 +15,21 @@ import {
   fetchPredictionsReport,
   isQuotaCooldownError,
   readPersistentCache,
+  streamPredictionsSections,
 } from '../services/geminiService';
 import { QuotaErrorBanner } from './QuotaErrorBanner';
+
+const STREAM_SECTION_META: Array<{ key: string; title: string; taTitle: string }> = [
+  { key: 'CAREER', title: 'Career & Business', taTitle: 'தொழில் & வியாபாரம்' },
+  { key: 'FINANCE', title: 'Finance & Wealth', taTitle: 'செல்வம் & பொருளாதாரம்' },
+  { key: 'MARRIAGE', title: 'Love & Marriage', taTitle: 'காதல் & திருமணம்' },
+  { key: 'HEALTH', title: 'Health & Energy', taTitle: 'ஆரோக்கியம் & ஆயுள்' },
+  { key: 'EDUCATION', title: 'Education & Skills', taTitle: 'கல்வி & ஞானம்' },
+  { key: 'PROPERTY', title: 'Property & Vehicles', taTitle: 'சொத்து & வாகனம்' },
+  { key: 'TRAVEL', title: 'Travel & Relocation', taTitle: 'பயணம் & இடமாற்றம்' },
+  { key: 'FAMILY', title: 'Family & Children', taTitle: 'குடும்பம் & சந்ததி' },
+  { key: 'SPIRITUALITY', title: 'Inner Peace', taTitle: 'ஆன்மீக அமைதி' },
+];
 
 interface PredictionsViewProps {
   profile: BirthProfile;
@@ -30,6 +43,10 @@ export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: 
   const [report, setReport] = useState<MultiDimensionalReport | null>(() =>
     readPersistentCache<MultiDimensionalReport>(cacheKey)
   );
+  const [streamSections, setStreamSections] = useState<Record<string, string>>(() =>
+    readPersistentCache<Record<string, string>>(`${cacheKey}_sections`) || {}
+  );
+  const [activeStreamKey, setActiveStreamKey] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isQuotaError, setIsQuotaError] = useState(false);
@@ -38,6 +55,8 @@ export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: 
   useEffect(() => {
     cancelScopedRequest('predictions-report');
     setReport(readPersistentCache<MultiDimensionalReport>(cacheKey));
+    setStreamSections(readPersistentCache<Record<string, string>>(`${cacheKey}_sections`) || {});
+    setActiveStreamKey('');
     setError(null);
     setIsQuotaError(false);
   }, [cacheKey]);
@@ -51,11 +70,15 @@ export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: 
     setLoading(true);
     setError(null);
     setIsQuotaError(false);
+    if (forceRefresh) {
+      setStreamSections({});
+      setReport(null);
+    }
     try {
       const chartSummary = buildChartSummaryForAI(chart, profile.dob, profile.language);
-      const nextReport = await fetchPredictionsReport({
+      // Fast progressive section-delimiter stream (first words in <1s!)
+      const finalSections = await streamPredictionsSections({
         cacheKey,
-        forceRefresh,
         profile: {
           name: profile.name,
           gender: profile.gender,
@@ -65,14 +88,37 @@ export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: 
         },
         chartSummary,
         language: profile.language,
+        onUpdate: ({ activeSection, sections }) => {
+          setActiveStreamKey(activeSection);
+          setStreamSections({ ...sections });
+        },
         signal: controller.signal,
       });
-      setReport(nextReport);
+      setActiveStreamKey('');
+      // Fallback to structured JSON only if section stream returned nothing
+      if (Object.keys(finalSections).length === 0) {
+        const nextReport = await fetchPredictionsReport({
+          cacheKey,
+          forceRefresh,
+          profile: {
+            name: profile.name,
+            gender: profile.gender,
+            dob: profile.dob,
+            tob: profile.timeUnknown ? 'Unknown (Prashna fallback)' : profile.tob,
+            placeName: profile.placeName,
+          },
+          chartSummary,
+          language: profile.language,
+          signal: controller.signal,
+        });
+        setReport(nextReport);
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       setIsQuotaError(isQuotaCooldownError(err));
       setError(err instanceof Error ? err.message : 'Failed to generate predictions.');
     } finally {
+      setActiveStreamKey('');
       setLoading(false);
     }
   };
@@ -189,13 +235,13 @@ export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: 
           </div>
         )}
 
-        {!report && !loading && (
+        {!report && Object.keys(streamSections).length === 0 && !loading && (
           <div className="mt-6 border-t border-white/[0.08] pt-6 text-sm text-slate-300">
-            Click <strong className="text-[#E5C158]">Generate Deep Analysis</strong> for a simple, honest real-life guide covering Career, Wealth, Marriage, Health, Education, Property, Travel, Family, and Peace of Mind — with clear positive windows and caution dates.
+            Click <strong className="text-[#E5C158]">Generate Deep Analysis</strong> for a simple, honest real-life guide covering Career, Wealth, Marriage, Health, Education, Property, Travel, Family, and Peace of Mind — streaming live in under a second.
           </div>
         )}
 
-        {loading && !report && (
+        {loading && !report && Object.keys(streamSections).length === 0 && (
           <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-3">
             {Array.from({ length: 3 }).map((_, i) => (
               <div
@@ -203,6 +249,64 @@ export function PredictionsView({ profile, chart, adminDebugUnlocked = false }: 
                 className="h-28 animate-pulse rounded-xl border border-white/[0.06] bg-white/[0.03]"
               />
             ))}
+          </div>
+        )}
+
+        {!report && Object.keys(streamSections).length > 0 && (
+          <div className="mt-6 space-y-6 border-t border-white/[0.08] pt-6">
+            {(streamSections.HEADLINE || streamSections.OUTLOOK) && (
+              <div>
+                {streamSections.HEADLINE && (
+                  <h2 className="font-serif text-2xl font-semibold text-[#F0D788]">
+                    {streamSections.HEADLINE}
+                  </h2>
+                )}
+                {streamSections.OUTLOOK && (
+                  <p className="mt-2 max-w-4xl whitespace-pre-line text-sm leading-relaxed text-slate-200">
+                    {streamSections.OUTLOOK}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {streamSections.TIMELINES && (
+              <div className="rounded-xl border border-[#E5C158]/25 bg-[#E5C158]/[0.05] p-4">
+                <p className="font-mono text-[11px] font-medium text-[#E5C158]">
+                  {profile.language === 'ta' ? 'முக்கிய காலக்கட்டங்கள்' : 'Active & Upcoming Timing Windows'}
+                </p>
+                <div className="mt-2 space-y-1.5 whitespace-pre-line text-xs leading-relaxed text-slate-200">
+                  {streamSections.TIMELINES}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {STREAM_SECTION_META.filter((m) => Boolean(streamSections[m.key])).map((m) => {
+                const isStreamingThis = loading && activeStreamKey === m.key;
+                return (
+                  <article
+                    key={m.key}
+                    className={`rounded-2xl border p-4 sm:p-5 transition ${
+                      isStreamingThis
+                        ? 'border-[#E5C158]/45 bg-[#E5C158]/[0.06]'
+                        : 'border-white/[0.08] bg-white/[0.025]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] pb-2">
+                      <h3 className="font-serif text-lg sm:text-xl font-semibold text-white">
+                        {profile.language === 'ta' ? m.taTitle : m.title}
+                      </h3>
+                      {isStreamingThis && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E5C158]" />
+                      )}
+                    </div>
+                    <p className="mt-2.5 whitespace-pre-line text-xs sm:text-sm leading-relaxed text-slate-200">
+                      {streamSections[m.key]}
+                    </p>
+                  </article>
+                );
+              })}
+            </div>
           </div>
         )}
 

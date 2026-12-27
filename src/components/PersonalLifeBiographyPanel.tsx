@@ -946,10 +946,13 @@ export const PersonalLifeBiographyPanel = memo(function PersonalLifeBiographyPan
             return (
               <div className="rounded-xl border border-white/10 bg-black/30 p-3.5 space-y-1.5">
                 <p className="text-[#E5C158] font-semibold">
-                  Manifestation Wiring ({mp.primaryTechniqueId})
+                  Manifestation 12-Technique Matrix · Element: {mp.debugWiring.dominantElement}
                 </p>
-                <p>
-                  H11 {mp.debugWiring.eleventhHouseScore} · H5 {mp.debugWiring.fifthHouseScore} · Moon+12th {mp.debugWiring.moonAndTwelfthScore} · Overthink {mp.debugWiring.overthinkingRiskScore} · H2 {mp.debugWiring.secondHouseSpeechScore} · H3/Me {mp.debugWiring.thirdHouseMercuryScore} · Exec {mp.debugWiring.identityActionScore} · Timing {mp.debugWiring.currentTimingScore}
+                <p className="text-emerald-200">
+                  Set Aagum (Top 3): {mp.setAagumTop3.map((t) => `${t.id} ${t.score}%`).join(' · ')}
+                </p>
+                <p className="text-rose-200">
+                  Set Aagadhu (Avoid): {mp.setAagadhuAvoid.map((t) => `${t.id} ${t.score}%`).join(' · ')}
                 </p>
                 <p className="text-slate-300">{mp.debugWiring.timingDetail}</p>
               </div>

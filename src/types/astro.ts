@@ -1035,13 +1035,43 @@ export interface PersonalLifeBiographyReport {
   generatedAt: string;
 }
 
-// Manifestation Studio: Hidden Chart-Wired Wish-Fulfilment Engine
+// Manifestation Studio: Hidden 12-Technique Chart Compatibility Matrix
 export type ManifestationTechniqueId =
+  | 'self_talk'
+  | 'visualization'
+  | 'scripting'
+  | 'gratitude_journaling'
+  | 'water_manifestation'
+  | 'pillow_method'
+  | 'mirror_work'
+  | 'vision_board'
+  | 'act_as_if'
+  | 'detachment_release'
+  | 'walking_intention'
+  | 'brahma_muhurtham_quiet'
+  // legacy aliases preserved for compatibility
   | 'night_visualization'
   | 'clarity_scripting'
   | 'spoken_conviction'
   | 'action_anchoring'
   | 'brahma_muhurtham_release';
+
+export type ManifestationTier = 'set_aagum' | 'support' | 'set_aagadhu';
+
+export interface ManifestationMatrixItem {
+  id: ManifestationTechniqueId;
+  name: string;
+  tamilName: string;
+  score: number; // 0..100
+  rank: number; // 1..12
+  tier: ManifestationTier;
+  badge: string;
+  whyForYou: string;
+  supportNote: string;
+  steps: string[]; // 3 concrete daily steps (no mantras/angel numbers/audio)
+  bestTime: string;
+  debugFactors: string; // hidden calculation proof (admin debug only)
+}
 
 export interface ManifestationWiringScores {
   eleventhHouseScore: number; // 0..100 desire fulfilment speed
@@ -1058,6 +1088,9 @@ export interface ManifestationWiringScores {
 export interface ManifestationProfile {
   primaryTechniqueId: ManifestationTechniqueId;
   primaryTechniqueTitle: string;
+  masterFormulaHeadline: string;
+  masterFormulaSub: string;
+  hiddenMainBlock: string;
   whyItWorksForYou: string;
   dailyDuration: string;
   bestTimeOfDay: string;
@@ -1067,6 +1100,10 @@ export interface ManifestationProfile {
     title: string;
     whyItBackfires: string;
   }[];
+  techniquesMatrix: ManifestationMatrixItem[];
+  setAagumTop3: ManifestationMatrixItem[];
+  supportMiddle: ManifestationMatrixItem[];
+  setAagadhuAvoid: ManifestationMatrixItem[];
   phaseMode: 'fast_track' | 'steady' | 'foundation';
   phaseLabel: string;
   phaseSummary: string;
@@ -1077,6 +1114,8 @@ export interface ManifestationProfile {
     message: string;
   };
   debugWiring: ManifestationWiringScores & {
+    dominantElement: string;
+    elementCounts: { Fire: number; Earth: number; Air: number; Water: number };
     eleventhDetail: string;
     fifthDetail: string;
     twelfthDetail: string;
@@ -1092,6 +1131,7 @@ export interface ManifestationGoalPlan {
   speedVerdict: 'Fast-Track Window' | 'Steady Step-by-Step' | 'Foundation Phase';
   timelineNote: string;
   innerBlock: string;
+  avoidWarning?: string;
   dailyPracticeSteps: string[];
   personalScript: string;
   realWorldActions: string[];

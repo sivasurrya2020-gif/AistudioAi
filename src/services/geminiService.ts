@@ -16,8 +16,31 @@ import type {
   PersonalLifeBiographyReport,
   VastuAnalysisResult,
 } from '../types/astro';
+import {
+  API_BASE as ENGINE_API_BASE,
+  acquireScopedAbort,
+  cancelAllActiveRequests,
+  cancelScopedRequest,
+  createSectionStreamParser,
+  deduplicateInFlight,
+  fetchWithWatchdog,
+  getRamCache,
+  isAbortError,
+  readTieredCache,
+  removeTieredCache,
+  serializeChartCompact,
+  setRamCache,
+  writeTieredCache,
+} from './apiEngine';
 
-export const API_BASE = '';
+export const API_BASE = ENGINE_API_BASE;
+export {
+  acquireScopedAbort,
+  cancelAllActiveRequests,
+  cancelScopedRequest,
+  createSectionStreamParser,
+  serializeChartCompact,
+};
 
 export interface RawChatInput {
   role?: string;
@@ -185,42 +208,9 @@ export function formatBytes(bytes: number): string {
 }
 
 // =====================================================================
-// ABORT MANAGER — Cancels stale in-flight requests per logical scope
+// SESSION + PERSISTENT LOCALSTORAGE CACHE — Delegated to apiEngine.ts
+// Strict LRU quota-safe eviction + 0ms RAM tier.
 // =====================================================================
-const activeControllers = new Map<string, AbortController>();
-
-export function acquireScopedAbort(scope: string): AbortController {
-  const prev = activeControllers.get(scope);
-  if (prev) {
-    prev.abort();
-  }
-  const next = new AbortController();
-  activeControllers.set(scope, next);
-  return next;
-}
-
-export function cancelScopedRequest(scope: string): void {
-  const prev = activeControllers.get(scope);
-  if (prev) {
-    prev.abort();
-    activeControllers.delete(scope);
-  }
-}
-
-function isAbortError(err: unknown): boolean {
-  return (
-    (err instanceof DOMException && err.name === 'AbortError') ||
-    (err instanceof Error && err.name === 'AbortError')
-  );
-}
-
-// =====================================================================
-// SESSION + PERSISTENT LOCALSTORAGE CACHE — 0ms Repeat Navigation
-// Strict format: astromind_cache_v1_{profileHash}_{language}_{moduleName}
-// =====================================================================
-const aiCache = new Map<string, { value: unknown; expiresAt: number }>();
-const AI_CACHE_MAX = 40;
-const AI_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
 export function buildProfileHash(input: {
   id?: string;
@@ -259,63 +249,27 @@ export function buildManifestationCacheKey(
   profileHash: string,
   language: Language
 ): string {
-  return `astromind_cache_v3_${profileHash}_${language}_manifestation`;
+  return `astromind_cache_v4_${profileHash}_${language}_manifestation`;
 }
 
 export function readPersistentCache<T>(key: string): T | null {
-  const mem = getCachedAiReport<T>(key);
-  if (mem) return mem;
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as T;
-    if (parsed !== null && parsed !== undefined) {
-      setCachedAiReport(key, parsed);
-      return parsed;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return null;
+  return readTieredCache<T>(key);
 }
 
 export function writePersistentCache<T>(key: string, value: T): void {
-  setCachedAiReport(key, value);
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore storage quota errors
-  }
+  writeTieredCache(key, value);
 }
 
 export function getCachedAiReport<T>(key: string): T | null {
-  const hit = aiCache.get(key);
-  if (!hit) return null;
-  if (Date.now() > hit.expiresAt) {
-    aiCache.delete(key);
-    return null;
-  }
-  aiCache.delete(key);
-  aiCache.set(key, hit);
-  return hit.value as T;
+  return getRamCache<T>(key);
 }
 
-export function setCachedAiReport<T>(key: string, value: T, ttlMs = AI_CACHE_TTL_MS): void {
-  if (aiCache.has(key)) aiCache.delete(key);
-  if (aiCache.size >= AI_CACHE_MAX) {
-    const oldest = aiCache.keys().next().value;
-    if (oldest !== undefined) aiCache.delete(oldest);
-  }
-  aiCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+export function setCachedAiReport<T>(key: string, value: T, ttlMs?: number): void {
+  setRamCache(key, value, ttlMs);
 }
 
 export function clearCachedAiReport(key: string): void {
-  aiCache.delete(key);
-  try {
-    localStorage.removeItem(key);
-  } catch {
-    // ignore
-  }
+  removeTieredCache(key);
 }
 
 /**
@@ -431,17 +385,17 @@ async function fetchWithSingleTransientRetry(
   signal?: AbortSignal
 ): Promise<Response> {
   try {
-    const res = await fetch(`${API_BASE}${url}`, { ...init, signal });
+    const res = await fetchWithWatchdog(`${API_BASE}${url}`, init, signal);
     // NEVER blindly retry 429 — server already ran Primary -> Flash-Lite cascade!
     if (res.status === 503) {
       await sleep(1500, signal);
-      return await fetch(`${API_BASE}${url}`, { ...init, signal });
+      return await fetchWithWatchdog(`${API_BASE}${url}`, init, signal);
     }
     return res;
   } catch (err) {
     if (isAbortError(err)) throw err;
     await sleep(1500, signal);
-    return await fetch(`${API_BASE}${url}`, { ...init, signal });
+    return await fetchWithWatchdog(`${API_BASE}${url}`, init, signal);
   }
 }
 
@@ -636,18 +590,60 @@ export async function fetchPredictionsReport(params: {
     const cached = readPersistentCache<MultiDimensionalReport>(params.cacheKey);
     if (cached) return cached;
   }
-  const data = await postJson<{ report: MultiDimensionalReport }>(
-    '/api/astro/predictions',
+  return deduplicateInFlight(`pred:${params.cacheKey}:${params.forceRefresh ? 'fresh' : 'std'}`, async () => {
+    const data = await postJson<{ report: MultiDimensionalReport }>(
+      '/api/astro/predictions',
+      {
+        profile: compactPayload(params.profile),
+        chartSummary: compactPayload(params.chartSummary),
+        chartCompact: serializeChartCompact(params.chartSummary),
+        language: params.language,
+      },
+      params.signal
+    );
+    if (!data?.report) throw new Error('Predictions report could not be generated.');
+    writePersistentCache(params.cacheKey, data.report);
+    return data.report;
+  });
+}
+
+export interface StreamedPredictionsSnapshot {
+  sections: Record<string, string>;
+  activeSection: string;
+}
+
+/**
+ * Instant Progressive Section-Delimiter Streaming for 9-Pillar Predictions.
+ * Populates each card LIVE in ~500–900ms using `[[SECTION:KEY]]` markers.
+ */
+export async function streamPredictionsSections(params: {
+  cacheKey: string;
+  profile: Record<string, unknown>;
+  chartSummary: Record<string, unknown>;
+  language: Language;
+  onUpdate: (snap: StreamedPredictionsSnapshot) => void;
+  signal?: AbortSignal;
+}): Promise<Record<string, string>> {
+  const parser = createSectionStreamParser(({ activeSection, sections }) => {
+    params.onUpdate({ activeSection, sections });
+  });
+
+  await streamSsePost(
+    '/api/astro/predictions-stream',
     {
       profile: compactPayload(params.profile),
-      chartSummary: compactPayload(params.chartSummary),
+      chartCompact: serializeChartCompact(params.chartSummary),
       language: params.language,
     },
+    (chunk) => parser.push(chunk),
     params.signal
   );
-  if (!data?.report) throw new Error('Predictions report could not be generated.');
-  writePersistentCache(params.cacheKey, data.report);
-  return data.report;
+
+  const finalSections = parser.getSections();
+  if (Object.keys(finalSections).length > 0) {
+    writePersistentCache(`${params.cacheKey}_sections`, finalSections);
+  }
+  return finalSections;
 }
 
 function safeParseClientJson<T>(raw: string): T | null {
@@ -958,6 +954,7 @@ export async function streamManifestationGoalPlan(params: {
     speedVerdict: parsed.speedVerdict || 'Steady Step-by-Step',
     timelineNote: parsed.timelineNote || '',
     innerBlock: parsed.innerBlock || '',
+    avoidWarning: parsed.avoidWarning || '',
     dailyPracticeSteps: parsed.dailyPracticeSteps,
     personalScript: parsed.personalScript,
     realWorldActions: parsed.realWorldActions,

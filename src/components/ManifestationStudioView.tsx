@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
+  AlertTriangle,
   Ban,
   BookmarkCheck,
   BookmarkPlus,
@@ -30,6 +31,7 @@ import {
   Language,
   ManifestationCallContext,
   ManifestationGoalPlan,
+  ManifestationMatrixItem,
   ManifestationProfile,
   SavedManifestationWish,
 } from '../types/astro';
@@ -55,6 +57,8 @@ interface ManifestationStudioViewProps {
   adminDebugUnlocked?: boolean;
   onOpenManifestationCall: (ctx: ManifestationCallContext) => void;
 }
+
+type MatrixFilter = 'all' | 'set_aagum' | 'support' | 'set_aagadhu';
 
 const GOAL_SCOPE = 'manifestation-goal-stream';
 const MAX_ACTIVE_WISHES = 3;
@@ -83,24 +87,32 @@ function getYesterdayIso(): string {
 function getCopy(lang: Language) {
   if (lang === 'ta') {
     return {
-      eyebrow: 'நினைத்தது நடக்க · தனிப்பட்ட ஆழ்மன & செயல் வழிகாட்டி',
+      eyebrow: 'நினைத்தது நடக்க · 12-முறை தனிப்பட்ட பொருத்த அட்டவணை',
       title: 'நினைத்தது நடக்க (Manifestation Studio)',
       subtitle:
-        'மந்திரம், எண் ஜோதிடம், பின்னணி இசை எதுவும் இல்லாமல் — உங்கள் மன அமைப்புக்குப் பொருந்தும் ஒரே எளிய தினசரி பயிற்சியும் நிஜ வாழ்க்கைச் செயல்களும்.',
+        'உங்களுக்கு எது செட் ஆகும், எது செட் ஆகாது என்பதற்கான 12-முறை துல்லியக் கணிப்பு. மந்திரம், 369 எண்கள், பின்னணி இசை எதுவும் இல்லை.',
       refreshBtn: 'புதுப்பி',
-      bestMethodTag: 'உங்களுக்குப் பொருந்தும் #1 முறை',
+      formulaLabel: 'உங்கள் வாழ்க்கையில் நினைத்தது நடக்க சரியான ஃபார்முலா',
       durationLabel: 'தினசரி நேரம்',
       windowLabel: 'சிறந்த நேரம்',
-      doTitle: 'தினமும் செய்ய வேண்டியவை',
-      stopTitle: 'உடனே நிறுத்த வேண்டியவை',
-      wasteTitle: 'உங்களுக்கு நேரத்தை வீணடிக்கும் 2 முறைகள்',
-      wasteSub: 'பொதுவான இணைய வழிகள் அனைவருக்கும் பொருந்தாது — இவற்றை நீக்கி ஆற்றலைச் சேமியுங்கள்.',
+      blockLabel: 'உங்களின் #1 மறைந்த உள்தடை',
       goldenLabel: 'சிறப்பான வாய்ப்பு மாதங்கள்',
       anchorTag: 'அமைதியான அதிகாலை ஆன்மீகத் துணை',
+      matrixTitle: '12 முறைகள் — செட் ஆகும் vs. செட் ஆகாது',
+      matrixSub: 'உங்கள் மன அமைப்பிற்கு ஏற்றபடி 12 முறைகளும் 0–100% மதிப்பிடப்பட்டுள்ளன.',
+      filters: {
+        all: 'அனைத்து 12',
+        set_aagum: 'செட் ஆகும் (Top 3)',
+        support: 'துணை மட்டும்',
+        set_aagadhu: 'செட் ஆகாது (தவிர்க்க)',
+      },
+      whyWorks: 'ஏன் இது உங்களுக்கு வேலை செய்யும்',
+      whyFails: 'ஏன் இது உங்களுக்கு செட் ஆகாது',
+      howToDo: 'தினமும் செய்யும் எளிய 3 படிகள்',
       secBTitle: 'நீங்கள் எதை அடைய விரும்புகிறீர்கள்?',
       secBSub:
-        'உங்கள் குறிப்பிட்ட ஆசையை எழுதுங்கள். உங்கள் நேரத்திற்கு ஏற்ற நேர்மையான வேகக் கணிப்பு, தனிப்பட்ட வாக்கியம் மற்றும் நிஜ நடவடிக்கைகளை உடனே உருவாக்கித் தருகிறோம்.',
-      inputPlaceholder: 'எ.கா., அடுத்த 6 மாதங்களில் சொந்த தொழில் தொடங்க விரும்புகிறேன் / கடன் அடைந்து நிம்மதி வேண்டும்...',
+        'உங்கள் Top "செட் ஆகும்" முறைகளை மட்டுமே கொண்டு தனிப்பட்ட திட்டமும் தவிர்க்க வேண்டிய எச்சரிக்கையும் உடனே உருவாகும்.',
+      inputPlaceholder: 'எ.கா., அடுத்த 6 மாதங்களில் நல்ல சம்பள வேலை / கடன் விடுதலை / சொந்த தொழில்...',
       analyzeBtn: 'எனக்கான திட்டம் உருவாக்கு',
       analyzing: 'உருவாக்குகிறது...',
       chips: [
@@ -112,48 +124,57 @@ function getCopy(lang: Language) {
         'படிப்பு / வெளிநாட்டு வாய்ப்பு',
       ],
       innerBlockLabel: 'கவனிக்க வேண்டிய உள்தடை',
-      stepsLabel: 'உங்கள் தினசரி பயிற்சி',
+      avoidWarningLabel: 'இதை மட்டும் முயற்சிக்காதீர்கள்',
+      stepsLabel: 'உங்கள் Top முறைகளைக் கொண்ட தினசரிப் பயிற்சி',
       scriptLabel: 'தனிப்பட்ட மன உறுதி வாக்கியம் (3–4 வரிகள்)',
       actionsLabel: 'கட்டாய நிஜ வாழ்க்கை நடவடிக்கைகள்',
       copyBtn: 'நகலெடு',
       copiedBtn: 'நகலெடுக்கப்பட்டது',
-      saveBtn: 'என் பெட்டகத்தில் சேமி',
+      saveBtn: 'பெட்டகத்தில் சேமி',
       savedBtn: 'சேமிக்கப்பட்டது',
-      vaultFullMsg: 'ஒரே நேரத்தில் அதிகபட்சம் 3 செயலில் உள்ள ஆசைகளையே வைக்க முடியும் — ஒன்றை நிறைவேற்றப்பட்டதாகக் குறிக்கவும் அல்லது நீக்கவும்.',
-      secCTitle: 'என் ஆசைப் பெட்டகம் & தினசரிப் பதிவு',
-      secCSub: 'ஒரே நேரத்தில் அதிகபட்சம் 3 ஆசைகளில் மட்டும் முழுக் கவனம் செலுத்துங்கள் (21-நாள் பழக்கம்).',
-      vaultEmpty: 'இன்னும் எந்த ஆசையும் சேமிக்கப்படவில்லை. மேலே உள்ள பகுதியிலிருந்து உங்கள் முதல் ஆசையைச் சேமிக்கவும்.',
+      vaultFullMsg: 'அதிகபட்சம் 3 செயலில் உள்ள ஆசைகளையே வைக்க முடியும் — ஒன்றை நிறைவேறியதாகக் குறிக்கவும் அல்லது நீக்கவும்.',
+      secCTitle: 'என் ஆசைப் பெட்டகம் & 21-நாள் பதிவு',
+      secCSub: 'ஒரே நேரத்தில் அதிகபட்சம் 3 ஆசைகளில் மட்டும் முழுக் கவனம் செலுத்துங்கள்.',
+      vaultEmpty: 'இன்னும் எந்த ஆசையும் சேமிக்கப்படவில்லை. மேலே உருவாக்கி சேமிக்கவும்.',
       doneToday: 'இன்று செய்தேன்',
       checkedToday: 'இன்று முடிந்தது',
       markManifested: 'நிறைவேறியது!',
-      manifestedBadge: 'நிறைவேறியது 🎉',
+      manifestedBadge: 'நிறைவேறியது',
       dayStreak: (n: number) => `நாள் ${n} / 21`,
-      showScript: 'வாக்கியம் & செயல்கள் காட்டு',
+      showScript: 'வாக்கியம் & செயல்கள்',
       hideScript: 'சுருக்கு',
-      liveCallBtn: 'என் நினைத்தது நடக்க குறித்து நேரடி அழைப்பில் பேசுங்கள்',
+      liveCallBtn: 'நேரடி அழைப்பில் Manifestation கேளுங்கள்',
       deleteAria: 'நீக்கு',
     };
   }
   if (lang === 'tanglish') {
     return {
-      eyebrow: 'Manifesting · Personal Subconscious & Action Guide',
+      eyebrow: 'Manifesting · 12-Technique Chart Compatibility Matrix',
       title: 'Manifesting Studio (நினைத்தது நடக்க)',
       subtitle:
-        'Zero angel numbers, zero mantras, zero background audio — only the single practical daily method wired for your mind, paired with real-world moves.',
+        'Unga mind-ku edhu SET AAGUM, edhu SET AAGADHU nu 12 techniques-oda exact percentage check. Zero 369/numerology, zero mantras, zero background audio.',
       refreshBtn: 'Refresh',
-      bestMethodTag: 'Your #1 Matched Method',
+      formulaLabel: 'Unga Life-la Nenaichadhu Nadakka Exact Formula',
       durationLabel: 'Daily Time',
       windowLabel: 'Best Window',
-      doTitle: 'Do Daily',
-      stopTitle: 'Stop Doing',
-      wasteTitle: '2 Methods That Waste Your Time',
-      wasteSub: 'Generic viral trends backfire for your wiring — skip these and protect your focus.',
+      blockLabel: 'Your #1 Hidden Manifestation Block',
       goldenLabel: 'Upcoming Golden Months',
       anchorTag: 'Optional Early-Morning Calm Anchor',
+      matrixTitle: '12-Technique Compatibility Matrix',
+      matrixSub: 'Every method scored 0–100% strictly for your unique mind wiring — zero generic trends.',
+      filters: {
+        all: 'All 12',
+        set_aagum: 'Set Aagum (Best)',
+        support: 'Support Only',
+        set_aagadhu: 'Set Aagadhu (Avoid)',
+      },
+      whyWorks: 'Why It Works For Your Mind',
+      whyFails: 'Exact Reason Why It Fails For You',
+      howToDo: 'Exact 3-Step Daily How-To',
       secBTitle: 'What Do You Want To Manifest?',
       secBSub:
-        'Share one real goal below. Get an honest speed verdict, your exact inner block, a calm 3–4 line script, and mandatory real-world actions.',
-      inputPlaceholder: 'Ex: Switch to a 2x salary job by next year / clear my family debts / start my own business...',
+        'Streams a custom plan built STRICTLY from your Top Set Aagum techniques — plus warns which Set Aagadhu method to skip.',
+      inputPlaceholder: 'Ex: 2x salary job switch / clear all loans / start my business / loving partner...',
       analyzeBtn: 'Build My Blueprint',
       analyzing: 'Crafting plan...',
       chips: [
@@ -165,7 +186,8 @@ function getCopy(lang: Language) {
         'Abroad / higher studies move',
       ],
       innerBlockLabel: 'Hidden Inner Block to Watch',
-      stepsLabel: 'Your Daily Practice',
+      avoidWarningLabel: 'Skip This Method For This Goal',
+      stepsLabel: 'Your Daily Practice (Top Methods)',
       scriptLabel: 'Ready-to-Use Personal Intention Script',
       actionsLabel: 'Mandatory Real-World Action Partner',
       copyBtn: 'Copy Script',
@@ -174,38 +196,46 @@ function getCopy(lang: Language) {
       savedBtn: 'Saved in Vault',
       vaultFullMsg: 'Focus rule: max 3 active wishes at once. Mark one Manifested or remove one first.',
       secCTitle: 'Personal Intention Vault & 21-Day Tracker',
-      secCSub: 'Lock onto max 3 active wishes so your mind builds real daily momentum.',
-      vaultEmpty: 'No wishes saved yet. Generate a blueprint above and tap Save to Vault to track your daily streak.',
+      secCSub: 'Lock onto max 3 active wishes for sharp daily momentum.',
+      vaultEmpty: 'No wishes saved yet. Create a blueprint above and tap Save to Vault.',
       doneToday: 'Done Today',
       checkedToday: 'Done for Today',
       markManifested: 'Manifested!',
-      manifestedBadge: 'Manifested 🎉',
+      manifestedBadge: 'Manifested',
       dayStreak: (n: number) => `Day ${n} / 21`,
       showScript: 'View Script & Actions',
       hideScript: 'Hide',
-      liveCallBtn: 'Discuss My Manifestation on Live Call',
+      liveCallBtn: 'Ask About My Matrix on Live Call',
       deleteAria: 'Remove wish',
     };
   }
   return {
-    eyebrow: 'Personal Subconscious & Wish-Fulfilment Blueprint',
+    eyebrow: '12-Technique Personal Compatibility Matrix',
     title: 'Manifestation Studio',
     subtitle:
-      'No angel numbers, no mantras, no background audio — only the single grounded daily method wired for your mind, paired with real-world action.',
+      'Discover exactly which manifestation methods work for your mind versus which popular trends waste your time. Zero 369/numerology, zero mantras, zero background audio.',
     refreshBtn: 'Refresh',
-    bestMethodTag: 'Your #1 Matched Technique',
+    formulaLabel: 'Your Exact Manifestation Formula',
     durationLabel: 'Daily Time',
     windowLabel: 'Best Window',
-    doTitle: 'Do Daily',
-    stopTitle: 'Stop Doing',
-    wasteTitle: '2 Popular Methods That Waste Your Time',
-    wasteSub: 'Generic viral tips backfire on your personal wiring — skip these to save energy.',
+    blockLabel: 'Your #1 Hidden Manifestation Block',
     goldenLabel: 'Upcoming Golden Months',
     anchorTag: 'Optional Early-Morning Calm Anchor',
+    matrixTitle: '12-Technique Compatibility Matrix',
+    matrixSub: 'Every method scored 0–100% deterministically for your mind wiring — stop forcing trends that clash with you.',
+    filters: {
+      all: 'All 12',
+      set_aagum: 'Set Aagum (Best For You)',
+      support: 'Support Only',
+      set_aagadhu: 'Set Aagadhu (Avoid)',
+    },
+    whyWorks: 'Why It Works For Your Mind',
+    whyFails: 'Why It Fails For You',
+    howToDo: 'Exact 3-Step Daily Routine',
     secBTitle: 'What Do You Want To Manifest?',
     secBSub:
-      'Enter one concrete goal. Receive an honest speed verdict, the inner habit slowing it down, a calm 3–4 line script, and real-world actions to pair with it.',
-    inputPlaceholder: 'e.g., Land a senior role with stronger income / clear my debt / build a profitable business...',
+      'Generates a tailored blueprint built STRICTLY using your Top Set Aagum techniques — and warns which Set Aagadhu method to skip.',
+    inputPlaceholder: 'e.g., Senior role with higher income / clear debt / launch a profitable business...',
     analyzeBtn: 'Build My Blueprint',
     analyzing: 'Crafting plan...',
     chips: [
@@ -217,14 +247,15 @@ function getCopy(lang: Language) {
       'Move abroad / study',
     ],
     innerBlockLabel: 'Inner Block to Watch',
-    stepsLabel: 'Daily Practice Steps',
+    avoidWarningLabel: 'Do Not Force This Method',
+    stepsLabel: 'Daily Routine (Your Top Winning Methods)',
     scriptLabel: 'Ready-to-Use Personal Intention Script',
     actionsLabel: 'Mandatory Real-World Action Partner',
     copyBtn: 'Copy Script',
     copiedBtn: 'Copied',
     saveBtn: 'Save to Vault',
     savedBtn: 'Saved in Vault',
-    vaultFullMsg: 'Keep focus sharp: maximum 3 active wishes at a time. Mark one Manifested or remove one first.',
+    vaultFullMsg: 'Maximum 3 active wishes at a time. Mark one Manifested or remove one first.',
     secCTitle: 'Personal Intention Vault & 21-Day Tracker',
     secCSub: 'Track up to 3 active intentions with one calm daily check-in.',
     vaultEmpty: 'Your vault is empty. Create a personalized blueprint above and save it to start your 21-day streak.',
@@ -235,7 +266,7 @@ function getCopy(lang: Language) {
     dayStreak: (n: number) => `Day ${n} / 21`,
     showScript: 'View Script & Actions',
     hideScript: 'Hide',
-    liveCallBtn: 'Discuss My Manifestation on Live Call',
+    liveCallBtn: 'Ask About My Matrix on Live Call',
     deleteAria: 'Remove wish',
   };
 }
@@ -249,6 +280,157 @@ function getSpeedBadgeStyle(verdict: string) {
   }
   return 'border-sky-400/35 bg-sky-500/12 text-sky-200';
 }
+
+const TechniqueCard = memo(function TechniqueCard({
+  item,
+  language,
+  copy,
+}: {
+  item: ManifestationMatrixItem;
+  language: Language;
+  copy: ReturnType<typeof getCopy>;
+}) {
+  const isTa = language === 'ta';
+  const title = isTa ? item.tamilName : item.name;
+  const subTitle = isTa ? item.name : item.tamilName;
+
+  if (item.tier === 'set_aagum') {
+    return (
+      <article className="glass-panel flex flex-col justify-between rounded-2xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/[0.09] via-[#0B1224]/90 to-[#E5C158]/[0.06] p-5 space-y-4">
+        <div className="space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-200">
+                <CheckCircle2 className="h-3 w-3 shrink-0" />
+                <span>{item.badge}</span>
+              </span>
+              <h3 className="mt-2 font-serif text-xl sm:text-2xl font-semibold text-white">
+                #{item.rank} · {title}
+              </h3>
+              <p className="text-[11px] text-emerald-200/80">{subTitle}</p>
+            </div>
+            <div className="shrink-0 text-right">
+              <span className="font-mono text-2xl font-bold tabular-nums text-[#F9E8B0]">
+                {item.score}%
+              </span>
+              <p className="text-[10px] text-slate-400">Match</p>
+            </div>
+          </div>
+
+          <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
+            <motion.div
+              initial={{ width: 0 }}
+              animate={{ width: `${item.score}%` }}
+              transition={{ duration: 0.65, ease: 'easeOut' }}
+              className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-[#E5C158]"
+            />
+          </div>
+
+          <div className="rounded-xl border border-white/[0.08] bg-black/25 p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+              {copy.whyWorks}
+            </p>
+            <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-200">
+              {item.whyForYou}
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[#F0D788]">
+              {copy.howToDo}
+            </p>
+            <ul className="space-y-1.5">
+              {item.steps.map((s, idx) => (
+                <li key={idx} className="flex items-start gap-2 text-xs leading-relaxed text-slate-200">
+                  <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded bg-[#E5C158]/20 text-[10px] font-bold text-[#F9E8B0]">
+                    {idx + 1}
+                  </span>
+                  <span>{s}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+
+        <p className="flex items-center gap-1.5 border-t border-white/[0.08] pt-2.5 text-[11px] text-slate-300">
+          <Clock className="h-3.5 w-3.5 shrink-0 text-[#E5C158]" />
+          <span>{item.bestTime}</span>
+        </p>
+      </article>
+    );
+  }
+
+  if (item.tier === 'set_aagadhu') {
+    return (
+      <article className="glass-panel flex flex-col justify-between rounded-2xl border border-rose-400/35 bg-gradient-to-br from-rose-500/[0.09] via-[#0B0E1D]/90 to-[#05060F]/95 p-5 space-y-3.5">
+        <div className="space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <span className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-rose-200">
+                <Ban className="h-3 w-3 shrink-0" />
+                <span>{item.badge}</span>
+              </span>
+              <h3 className="mt-2 font-serif text-lg sm:text-xl font-semibold text-white">
+                #{item.rank} · {title}
+              </h3>
+              <p className="text-[11px] text-rose-200/75">{subTitle}</p>
+            </div>
+            <div className="shrink-0 text-right">
+              <span className="font-mono text-xl font-bold tabular-nums text-rose-300">
+                {item.score}%
+              </span>
+              <p className="text-[10px] text-slate-400">Match</p>
+            </div>
+          </div>
+
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+            <motion.div
+              initial={{ width: 0 }}
+              animate={{ width: `${item.score}%` }}
+              transition={{ duration: 0.55, ease: 'easeOut' }}
+              className="h-full rounded-full bg-rose-400/80"
+            />
+          </div>
+
+          <div className="rounded-xl border border-rose-400/20 bg-rose-950/30 p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-rose-300">
+              {copy.whyFails}
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-slate-200">
+              {item.whyForYou}
+            </p>
+          </div>
+        </div>
+      </article>
+    );
+  }
+
+  // Support Only (Middle Tier) — sleek compact card
+  return (
+    <article className="glass-panel rounded-xl border border-amber-300/20 bg-white/[0.025] p-4 space-y-2.5">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-200/85">
+            {item.badge} · #{item.rank}
+          </p>
+          <h3 className="mt-0.5 text-sm sm:text-base font-semibold text-white truncate">
+            {title}
+          </h3>
+        </div>
+        <span className="font-mono text-base font-bold tabular-nums text-amber-200 shrink-0">
+          {item.score}%
+        </span>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+        <div
+          className="h-full rounded-full bg-amber-300/75"
+          style={{ width: `${item.score}%` }}
+        />
+      </div>
+      <p className="text-xs leading-relaxed text-slate-300">{item.supportNote}</p>
+    </article>
+  );
+});
 
 export const ManifestationStudioView = memo(function ManifestationStudioView({
   profile,
@@ -265,7 +447,9 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
 
   const [manifestProfile, setManifestProfile] = useState<ManifestationProfile>(() => {
     const cached = readPersistentCache<ManifestationProfile>(cacheKey);
-    if (cached) return cached;
+    if (cached && Array.isArray(cached.techniquesMatrix) && cached.techniquesMatrix.length === 12) {
+      return cached;
+    }
     const computed = buildManifestationProfile(chart, profile.language);
     writePersistentCache(cacheKey, computed);
     return computed;
@@ -273,7 +457,7 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
 
   useEffect(() => {
     const cached = readPersistentCache<ManifestationProfile>(cacheKey);
-    if (cached) {
+    if (cached && Array.isArray(cached.techniquesMatrix) && cached.techniquesMatrix.length === 12) {
       setManifestProfile(cached);
       return;
     }
@@ -288,7 +472,13 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
     setManifestProfile(computed);
   }, [cacheKey, chart, profile.language]);
 
-  // Section B — Live Goal Blueprint Analyzer state
+  const [matrixFilter, setMatrixFilter] = useState<MatrixFilter>('all');
+  const filteredMatrix = useMemo(() => {
+    if (matrixFilter === 'all') return manifestProfile.techniquesMatrix;
+    return manifestProfile.techniquesMatrix.filter((t) => t.tier === matrixFilter);
+  }, [manifestProfile.techniquesMatrix, matrixFilter]);
+
+  // Part 3 — Live Goal Blueprint Analyzer state
   const [wishInput, setWishInput] = useState('');
   const [goalPlan, setGoalPlan] = useState<ManifestationGoalPlan | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
@@ -298,7 +488,6 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [vaultNotice, setVaultNotice] = useState<string | null>(null);
 
-  // Section C — Personal Intention Vault (localStorage per profile)
   const vaultStorageKey = useMemo(() => getVaultKey(profile.id), [profile.id]);
   const [vault, setVault] = useState<SavedManifestationWish[]>(() => {
     try {
@@ -370,8 +559,7 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
         setGoalPlan(plan);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
-        const quota = isQuotaCooldownError(err);
-        setGoalIsQuota(quota);
+        setGoalIsQuota(isQuotaCooldownError(err));
         setGoalError(
           err instanceof Error ? err.message : 'Could not prepare your blueprint. Please retry.'
         );
@@ -392,11 +580,7 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
     }
   }, []);
 
-  const activeWishesCount = useMemo(
-    () => vault.filter((w) => !w.manifested).length,
-    [vault]
-  );
-
+  const activeWishesCount = useMemo(() => vault.filter((w) => !w.manifested).length, [vault]);
   const isCurrentPlanSaved = useMemo(() => {
     if (!goalPlan) return false;
     return vault.some((w) => w.wish.toLowerCase() === goalPlan.wish.toLowerCase() && !w.manifested);
@@ -412,7 +596,7 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
       id: `wish_${Date.now()}`,
       wish: goalPlan.wish,
       personalScript: goalPlan.personalScript,
-      techniqueTitle: manifestProfile.primaryTechniqueTitle,
+      techniqueTitle: manifestProfile.masterFormulaHeadline,
       speedVerdict: goalPlan.speedVerdict,
       timelineNote: goalPlan.timelineNote,
       realWorldActions: goalPlan.realWorldActions,
@@ -433,10 +617,9 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
       const next = vault.map((item) => {
         if (item.id !== id || item.manifested || item.lastCheckedDate === today) return item;
         const continued = item.lastCheckedDate === yesterday || item.streakDays === 0;
-        const nextStreak = continued ? Math.min(21, item.streakDays + 1) : 1;
         return {
           ...item,
-          streakDays: nextStreak,
+          streakDays: continued ? Math.min(21, item.streakDays + 1) : 1,
           lastCheckedDate: today,
         };
       });
@@ -447,16 +630,17 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
 
   const handleToggleManifested = useCallback(
     (id: string) => {
-      const next = vault.map((item) => {
-        if (item.id !== id) return item;
-        const nowManifested = !item.manifested;
-        return {
-          ...item,
-          manifested: nowManifested,
-          manifestedAt: nowManifested ? new Date().toISOString() : undefined,
-        };
-      });
-      persistVault(next);
+      persistVault(
+        vault.map((item) =>
+          item.id !== id
+            ? item
+            : {
+                ...item,
+                manifested: !item.manifested,
+                manifestedAt: !item.manifested ? new Date().toISOString() : undefined,
+              }
+        )
+      );
     },
     [vault, persistVault]
   );
@@ -470,8 +654,7 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
 
   const handleOpenCall = useCallback(
     (wishOverride?: SavedManifestationWish) => {
-      const primaryActive =
-        wishOverride || vault.find((w) => !w.manifested);
+      const primaryActive = wishOverride || vault.find((w) => !w.manifested);
       onOpenManifestationCall({
         profile: manifestProfile,
         activeWish: primaryActive?.wish || goalPlan?.wish,
@@ -491,13 +674,13 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
       transition={{ duration: 0.35 }}
       className="w-full max-w-full overflow-x-hidden space-y-6"
     >
-      {/* Header Banner */}
-      <header className="glass-panel rounded-2xl p-5 sm:p-7">
+      {/* PART 1: HEADER & EXACT MASTER FORMULA HERO */}
+      <section className="glass-panel rounded-2xl border border-[#E5C158]/30 bg-gradient-to-br from-[#E5C158]/[0.10] via-[#0B1024]/90 to-[#060916]/95 p-5 sm:p-7 space-y-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0 space-y-2">
+          <div className="min-w-0 space-y-1.5">
             <p className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider text-[#E5C158]">
               <Wand2 className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{copy.eyebrow}</span>
+              <span>{copy.eyebrow}</span>
             </p>
             <h1 className="font-serif text-2xl sm:text-4xl font-semibold text-white">
               {copy.title}
@@ -506,36 +689,9 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
               {copy.subtitle}
             </p>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleRefreshProfile}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/[0.09] whitespace-nowrap"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>{copy.refreshBtn}</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* ================================================================ */}
-      {/* SECTION A: PERSONAL MANIFESTATION DNA                            */}
-      {/* ================================================================ */}
-      <section className="space-y-5">
-        {/* Hero #1 Matched Technique Card */}
-        <article className="glass-panel rounded-2xl border border-[#E5C158]/30 bg-gradient-to-br from-[#E5C158]/[0.09] via-[#0B1024]/85 to-[#060916]/90 p-5 sm:p-7 space-y-5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="space-y-1.5 min-w-0">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F0D788]">
-                {copy.bestMethodTag}
-              </p>
-              <h2 className="font-serif text-xl sm:text-3xl font-semibold text-white">
-                {manifestProfile.primaryTechniqueTitle}
-              </h2>
-            </div>
+          <div className="flex shrink-0 items-center gap-2">
             <span
-              className={`inline-flex shrink-0 self-start items-center rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+              className={`inline-flex items-center rounded-xl border px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
                 manifestProfile.phaseMode === 'fast_track'
                   ? 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200'
                   : manifestProfile.phaseMode === 'foundation'
@@ -545,138 +701,184 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
             >
               {manifestProfile.phaseLabel}
             </span>
-          </div>
-
-          <p className="text-sm leading-relaxed text-slate-200 max-w-4xl">
-            {manifestProfile.whyItWorksForYou}
-          </p>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-xl border border-white/10 bg-black/25 p-3.5">
-              <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                <Clock className="h-3.5 w-3.5 text-[#E5C158]" />
-                <span>{copy.durationLabel}</span>
-              </p>
-              <p className="mt-1 text-sm font-semibold text-white">
-                {manifestProfile.dailyDuration}
-              </p>
-            </div>
-            <div className="rounded-xl border border-white/10 bg-black/25 p-3.5 sm:col-span-2">
-              <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                <Sun className="h-3.5 w-3.5 text-[#E5C158]" />
-                <span>{copy.windowLabel}</span>
-              </p>
-              <p className="mt-1 text-sm font-semibold text-white">
-                {manifestProfile.bestTimeOfDay}
-              </p>
-            </div>
-          </div>
-
-          {/* Upcoming Golden Months + Phase Summary */}
-          <div className="flex flex-col gap-3 rounded-xl border border-white/[0.08] bg-white/[0.03] p-4 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-xs sm:text-sm leading-relaxed text-slate-200 max-w-2xl">
-              {manifestProfile.phaseSummary}
-            </p>
-            <div className="shrink-0 space-y-1.5">
-              <p className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                <CalendarDays className="h-3 w-3 text-[#E5C158]" />
-                <span>{copy.goldenLabel}</span>
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {manifestProfile.goldenMonths.map((m) => (
-                  <span
-                    key={m}
-                    className="rounded-lg border border-[#E5C158]/30 bg-[#E5C158]/10 px-2.5 py-1 text-[11px] font-semibold text-[#F9E8B0] whitespace-nowrap"
-                  >
-                    {m}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-        </article>
-
-        {/* 2-Column Reality Split: Do Daily vs. Stop Doing */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="glass-panel rounded-2xl border border-emerald-400/20 p-5 space-y-3.5">
-            <h3 className="flex items-center gap-2 font-serif text-xl font-semibold text-emerald-200">
-              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
-              <span>{copy.doTitle}</span>
-            </h3>
-            <ul className="space-y-2.5">
-              {manifestProfile.doDailySteps.map((step, i) => (
-                <li key={i} className="flex items-start gap-2.5 text-sm leading-relaxed text-slate-200">
-                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-emerald-500/15 text-[11px] font-semibold text-emerald-300">
-                    {i + 1}
-                  </span>
-                  <span>{step}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="glass-panel rounded-2xl border border-rose-400/20 p-5 space-y-3.5">
-            <h3 className="flex items-center gap-2 font-serif text-xl font-semibold text-rose-200">
-              <Ban className="h-5 w-5 shrink-0 text-rose-400" />
-              <span>{copy.stopTitle}</span>
-            </h3>
-            <ul className="space-y-2.5">
-              {manifestProfile.stopDoingList.map((item, i) => (
-                <li key={i} className="flex items-start gap-2.5 text-sm leading-relaxed text-slate-200">
-                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
+            <button
+              type="button"
+              onClick={handleRefreshProfile}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-white/[0.09] whitespace-nowrap"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{copy.refreshBtn}</span>
+            </button>
           </div>
         </div>
 
-        {/* 2 Time-Wasting Techniques + Brahma Muhurtham Spiritual Anchor */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <div className="glass-panel rounded-2xl p-5 lg:col-span-7 space-y-3.5">
-            <div>
-              <h3 className="flex items-center gap-2 font-serif text-xl font-semibold text-amber-100">
-                <ShieldAlert className="h-5 w-5 shrink-0 text-amber-400" />
-                <span>{copy.wasteTitle}</span>
-              </h3>
-              <p className="mt-1 text-xs text-slate-400">{copy.wasteSub}</p>
+        {/* Formula Callout */}
+        <div className="rounded-2xl border border-[#E5C158]/35 bg-black/30 p-4 sm:p-5 space-y-3">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F0D788]">
+            {copy.formulaLabel}
+          </p>
+          <p className="font-serif text-xl sm:text-3xl font-semibold text-[#FFF8E6]">
+            {manifestProfile.masterFormulaHeadline}
+          </p>
+          <p className="text-xs sm:text-sm leading-relaxed text-slate-200 max-w-4xl">
+            {manifestProfile.masterFormulaSub}
+          </p>
+
+          <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+              <p className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
+                <Clock className="h-3 w-3 text-[#E5C158]" />
+                <span>{copy.durationLabel}</span>
+              </p>
+              <p className="mt-1 text-sm font-semibold text-white">{manifestProfile.dailyDuration}</p>
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {manifestProfile.timeWastingTechniques.map((w, idx) => (
-                <div
-                  key={idx}
-                  className="rounded-xl border border-amber-400/20 bg-amber-500/[0.05] p-3.5 space-y-1.5"
-                >
-                  <p className="text-sm font-semibold text-amber-100">{w.title}</p>
-                  <p className="text-xs leading-relaxed text-slate-300">{w.whyItBackfires}</p>
-                </div>
-              ))}
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 sm:col-span-2">
+              <p className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-400">
+                <Sun className="h-3 w-3 text-[#E5C158]" />
+                <span>{copy.windowLabel}</span>
+              </p>
+              <p className="mt-1 text-sm font-semibold text-white">{manifestProfile.bestTimeOfDay}</p>
             </div>
           </div>
+        </div>
 
-          <div className="glass-panel rounded-2xl border border-[#E5C158]/25 bg-[#E5C158]/[0.05] p-5 lg:col-span-5 flex flex-col justify-between gap-3">
-            <div className="space-y-1.5">
-              <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F0D788]">
-                <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                <span>{copy.anchorTag}</span>
-              </p>
-              <p className="font-serif text-xl font-semibold text-white">
-                {manifestProfile.brahmaMuhurthamAnchor.deity}
-              </p>
-              <p className="text-xs font-medium text-[#F9E8B0]/90">
-                {manifestProfile.brahmaMuhurthamAnchor.timeWindow}
-              </p>
+        {/* #1 Hidden Block + Golden Months + Brahma Muhurtham */}
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div className="rounded-xl border border-rose-400/25 bg-rose-500/[0.07] p-4 lg:col-span-5">
+            <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-rose-200">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <span>{copy.blockLabel}</span>
+            </p>
+            <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-slate-100">
+              {manifestProfile.hiddenMainBlock}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4 lg:col-span-4 space-y-2">
+            <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#F0D788]">
+              <CalendarDays className="h-3.5 w-3.5 shrink-0" />
+              <span>{copy.goldenLabel}</span>
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {manifestProfile.goldenMonths.map((m) => (
+                <span
+                  key={m}
+                  className="rounded-lg border border-[#E5C158]/30 bg-[#E5C158]/10 px-2.5 py-1 text-[11px] font-semibold text-[#F9E8B0]"
+                >
+                  {m}
+                </span>
+              ))}
             </div>
-            <p className="text-xs leading-relaxed text-slate-200">
-              {manifestProfile.brahmaMuhurthamAnchor.message}
+            <p className="text-[11px] leading-relaxed text-slate-300">
+              {manifestProfile.phaseSummary}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[#E5C158]/25 bg-[#E5C158]/[0.05] p-4 lg:col-span-3 space-y-1">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-[#F0D788]">
+              {copy.anchorTag}
+            </p>
+            <p className="font-serif text-lg font-semibold text-white">
+              {manifestProfile.brahmaMuhurthamAnchor.deity}
+            </p>
+            <p className="text-[11px] font-medium text-[#F9E8B0]/90">
+              {manifestProfile.brahmaMuhurthamAnchor.timeWindow}
             </p>
           </div>
         </div>
       </section>
 
-      {/* ================================================================ */}
-      {/* SECTION B: LIVE GOAL BLUEPRINT ANALYZER                          */}
-      {/* ================================================================ */}
+      {/* PART 2: INTERACTIVE 12-TECHNIQUE COMPATIBILITY MATRIX */}
+      <section className="space-y-4">
+        <div className="glass-panel rounded-2xl p-5 space-y-4">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h2 className="font-serif text-2xl sm:text-3xl font-semibold text-white">
+                {copy.matrixTitle}
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-slate-400">{copy.matrixSub}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleOpenCall()}
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-[#E5C158]/40 bg-[#E5C158]/15 px-4 py-2 text-xs font-semibold text-[#F9E8B0] transition hover:bg-[#E5C158]/25 whitespace-nowrap self-start"
+            >
+              <Mic className="h-3.5 w-3.5" />
+              <span>{copy.liveCallBtn}</span>
+            </button>
+          </div>
+
+          {/* Filter Pills */}
+          <div className="cosmic-scroll flex items-center gap-2 overflow-x-auto pb-1">
+            {(
+              [
+                { id: 'all', label: copy.filters.all, count: manifestProfile.techniquesMatrix.length },
+                { id: 'set_aagum', label: copy.filters.set_aagum, count: manifestProfile.setAagumTop3.length },
+                { id: 'support', label: copy.filters.support, count: manifestProfile.supportMiddle.length },
+                { id: 'set_aagadhu', label: copy.filters.set_aagadhu, count: manifestProfile.setAagadhuAvoid.length },
+              ] as const
+            ).map((tab) => {
+              const active = matrixFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setMatrixFilter(tab.id)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition whitespace-nowrap ${
+                    active
+                      ? tab.id === 'set_aagum'
+                        ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-100'
+                        : tab.id === 'set_aagadhu'
+                          ? 'border-rose-400/50 bg-rose-500/20 text-rose-100'
+                          : 'border-[#E5C158]/50 bg-[#E5C158]/20 text-[#F9E8B0]'
+                      : 'border-white/12 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px]">
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Grouped Grid when viewing All, or single tier grid */}
+        {matrixFilter === 'all' ? (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              {manifestProfile.setAagumTop3.map((item) => (
+                <TechniqueCard key={item.id} item={item} language={profile.language} copy={copy} />
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              {manifestProfile.supportMiddle.map((item) => (
+                <TechniqueCard key={item.id} item={item} language={profile.language} copy={copy} />
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+              {manifestProfile.setAagadhuAvoid.map((item) => (
+                <TechniqueCard key={item.id} item={item} language={profile.language} copy={copy} />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div
+            className={`grid grid-cols-1 gap-4 ${
+              matrixFilter === 'support' ? 'sm:grid-cols-2 lg:grid-cols-3' : 'lg:grid-cols-3'
+            }`}
+          >
+            {filteredMatrix.map((item) => (
+              <TechniqueCard key={item.id} item={item} language={profile.language} copy={copy} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* PART 3: LIVE GOAL BLUEPRINT ANALYZER + 21-DAY VAULT */}
       <section className="glass-panel rounded-2xl p-5 sm:p-7 space-y-5">
         <div className="space-y-1.5">
           <h2 className="font-serif text-2xl sm:text-3xl font-semibold text-white">
@@ -687,7 +889,6 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
           </p>
         </div>
 
-        {/* Quick-Tap Real-Life Goal Chips */}
         <div className="flex flex-wrap gap-2">
           {copy.chips.map((chip) => (
             <button
@@ -742,8 +943,8 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
             <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
             <span>
               {profile.language === 'ta'
-                ? `உங்கள் தனிப்பட்ட திட்டம் உருவாகிறது... (${Math.min(99, Math.max(12, Math.round(progressChars / 14)))}%)`
-                : `Personalizing your practice & real-world action steps... (${Math.min(99, Math.max(12, Math.round(progressChars / 14)))}%)`}
+                ? `உங்கள் Top Set Aagum முறைகளைக் கொண்டு திட்டம் உருவாகிறது... (${Math.min(99, Math.max(15, Math.round(progressChars / 14)))}%)`
+                : `Building your custom routine from your Top Set Aagum methods... (${Math.min(99, Math.max(15, Math.round(progressChars / 14)))}%)`}
             </span>
           </div>
         )}
@@ -761,7 +962,7 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
           <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            className="rounded-2xl border border-[#E5C158]/30 bg-black/30 p-5 space-y-5"
+            className="rounded-2xl border border-[#E5C158]/30 bg-black/30 p-5 space-y-4"
           >
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b border-white/[0.08] pb-4">
               <div className="min-w-0 space-y-1.5">
@@ -774,9 +975,7 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
                     {goalPlan.speedVerdict}
                   </span>
                   {goalPlan.bestTimeReminder && (
-                    <span className="text-[11px] text-slate-400">
-                      {goalPlan.bestTimeReminder}
-                    </span>
+                    <span className="text-[11px] text-slate-400">{goalPlan.bestTimeReminder}</span>
                   )}
                 </div>
                 <h3 className="font-serif text-xl sm:text-2xl font-semibold text-white">
@@ -811,18 +1010,31 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
               </button>
             </div>
 
-            {goalPlan.innerBlock && (
-              <div className="rounded-xl border border-amber-400/20 bg-amber-500/[0.06] p-3.5">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-200">
-                  {copy.innerBlockLabel}
-                </p>
-                <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-200">
-                  {goalPlan.innerBlock}
-                </p>
-              </div>
-            )}
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {goalPlan.innerBlock && (
+                <div className="rounded-xl border border-amber-400/20 bg-amber-500/[0.06] p-3.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-200">
+                    {copy.innerBlockLabel}
+                  </p>
+                  <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-200">
+                    {goalPlan.innerBlock}
+                  </p>
+                </div>
+              )}
 
-            {/* Ready-to-Use 3-4 line Script */}
+              {goalPlan.avoidWarning && (
+                <div className="rounded-xl border border-rose-400/25 bg-rose-500/[0.08] p-3.5">
+                  <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-rose-200">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{copy.avoidWarningLabel}</span>
+                  </p>
+                  <p className="mt-1 text-xs sm:text-sm leading-relaxed text-slate-200">
+                    {goalPlan.avoidWarning}
+                  </p>
+                </div>
+              )}
+            </div>
+
             <div className="rounded-xl border border-[#E5C158]/30 bg-gradient-to-br from-[#E5C158]/[0.09] to-transparent p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F0D788]">
@@ -851,14 +1063,13 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
               </p>
             </div>
 
-            {/* Daily Practice + Mandatory Real-World Action Partner */}
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4 space-y-2.5">
+              <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4 space-y-2">
                 <p className="flex items-center gap-1.5 text-xs font-semibold text-white">
                   <Sparkles className="h-4 w-4 text-[#E5C158]" />
                   <span>{copy.stepsLabel}</span>
                 </p>
-                <ul className="space-y-2">
+                <ul className="space-y-1.5">
                   {goalPlan.dailyPracticeSteps.map((s, idx) => (
                     <li key={idx} className="flex items-start gap-2 text-xs sm:text-sm leading-relaxed text-slate-200">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#E5C158]" />
@@ -868,12 +1079,12 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
                 </ul>
               </div>
 
-              <div className="rounded-xl border border-emerald-400/20 bg-emerald-500/[0.05] p-4 space-y-2.5">
+              <div className="rounded-xl border border-emerald-400/20 bg-emerald-500/[0.05] p-4 space-y-2">
                 <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-200">
                   <Footprints className="h-4 w-4 text-emerald-400" />
                   <span>{copy.actionsLabel}</span>
                 </p>
-                <ul className="space-y-2">
+                <ul className="space-y-1.5">
                   {goalPlan.realWorldActions.map((a, idx) => (
                     <li key={idx} className="flex items-start gap-2 text-xs sm:text-sm leading-relaxed text-slate-200">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
@@ -893,9 +1104,7 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
         )}
       </section>
 
-      {/* ================================================================ */}
-      {/* SECTION C: PERSONAL INTENTION VAULT & 21-DAY STREAK TRACKER      */}
-      {/* ================================================================ */}
+      {/* 21-DAY INTENTION VAULT */}
       <section className="glass-panel rounded-2xl p-5 sm:p-7 space-y-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-white/[0.08] pb-4">
           <div className="space-y-1">
@@ -904,19 +1113,9 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
             </h2>
             <p className="text-xs text-slate-400">{copy.secCSub}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="rounded-lg border border-white/12 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-200 tabular-nums whitespace-nowrap">
-              {activeWishesCount} / {MAX_ACTIVE_WISHES}
-            </span>
-            <button
-              type="button"
-              onClick={() => handleOpenCall()}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#E5C158]/40 bg-[#E5C158]/15 px-4 py-2 text-xs font-semibold text-[#F9E8B0] transition hover:bg-[#E5C158]/25 whitespace-nowrap"
-            >
-              <Mic className="h-3.5 w-3.5" />
-              <span>{copy.liveCallBtn}</span>
-            </button>
-          </div>
+          <span className="self-start rounded-lg border border-white/12 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-200 tabular-nums whitespace-nowrap">
+            {activeWishesCount} / {MAX_ACTIVE_WISHES}
+          </span>
         </div>
 
         {vault.length === 0 ? (
@@ -933,7 +1132,7 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
               return (
                 <article
                   key={item.id}
-                  className={`rounded-2xl border p-4 sm:p-5 space-y-3.5 transition ${
+                  className={`rounded-2xl border p-4 sm:p-5 space-y-3 transition ${
                     item.manifested
                       ? 'border-emerald-400/35 bg-emerald-500/[0.07]'
                       : 'border-white/12 bg-black/25'
@@ -1002,7 +1201,6 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
                     </div>
                   </div>
 
-                  {/* 21-Day Progress Bar */}
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
                     <div
                       className={`h-full rounded-full transition-all duration-300 ${
@@ -1058,19 +1256,14 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
                         </button>
                       </div>
                       {item.realWorldActions.length > 0 && (
-                        <div className="space-y-1.5">
-                          <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-                            {copy.actionsLabel}
-                          </p>
-                          <ul className="space-y-1">
-                            {item.realWorldActions.map((act, i) => (
-                              <li key={i} className="flex items-start gap-2 text-xs text-slate-200">
-                                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
-                                <span>{act}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
+                        <ul className="space-y-1">
+                          {item.realWorldActions.map((act, i) => (
+                            <li key={i} className="flex items-start gap-2 text-xs text-slate-200">
+                              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                              <span>{act}</span>
+                            </li>
+                          ))}
+                        </ul>
                       )}
                     </div>
                   )}
@@ -1081,50 +1274,60 @@ export const ManifestationStudioView = memo(function ManifestationStudioView({
         )}
       </section>
 
-      {/* ================================================================ */}
-      {/* HIDDEN ADMIN DEBUG PANEL (Exact Internal Wiring Scores)          */}
-      {/* ================================================================ */}
+      {/* HIDDEN ADMIN DEBUG AUDIT — ALL 12 TECHNIQUES RAW SCORES & ELEMENTS */}
       {adminDebugUnlocked && (
         <section className="glass-panel rounded-2xl border border-[#E5C158]/35 p-5 space-y-4 font-mono text-xs">
-          <div className="flex items-center gap-2 border-b border-white/[0.08] pb-2.5 text-[#F0D788]">
-            <Bug className="h-4 w-4" />
-            <span className="font-semibold">
-              ADMIN DEBUG PROOF · Manifestation Wiring Engine (Hidden From Users)
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5 text-[#F0D788]">
+            <span className="inline-flex items-center gap-2 font-semibold">
+              <Bug className="h-4 w-4" />
+              ADMIN DEBUG AUDIT · All 12 Technique Scores & Hidden Chart Weights
+            </span>
+            <span className="text-[11px] text-slate-300">
+              Dominant: {manifestProfile.debugWiring.dominantElement} (Fire {manifestProfile.debugWiring.elementCounts.Fire} · Earth {manifestProfile.debugWiring.elementCounts.Earth} · Air {manifestProfile.debugWiring.elementCounts.Air} · Water {manifestProfile.debugWiring.elementCounts.Water})
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {[
-              { label: '11th House (Wish)', val: manifestProfile.debugWiring.eleventhHouseScore },
-              { label: '5th House (Focus)', val: manifestProfile.debugWiring.fifthHouseScore },
-              { label: 'Moon + 12th (Subc)', val: manifestProfile.debugWiring.moonAndTwelfthScore },
-              { label: 'Overthinking Risk', val: manifestProfile.debugWiring.overthinkingRiskScore },
-              { label: '2nd House (Vaak)', val: manifestProfile.debugWiring.secondHouseSpeechScore },
-              { label: '3rd + Mercury', val: manifestProfile.debugWiring.thirdHouseMercuryScore },
-              { label: '1st/9th/10th Exec', val: manifestProfile.debugWiring.identityActionScore },
-              { label: 'Dasa/Gochara Speed', val: manifestProfile.debugWiring.currentTimingScore },
-            ].map((s) => (
-              <div key={s.label} className="rounded-xl border border-white/10 bg-black/30 p-2.5">
-                <p className="text-[10px] text-slate-400">{s.label}</p>
-                <p className="mt-0.5 text-base font-bold text-[#F9E8B0] tabular-nums">{s.val}</p>
-              </div>
-            ))}
+          <div className="cosmic-scroll overflow-x-auto">
+            <table className="w-full min-w-[640px] text-left text-[11px]">
+              <thead className="border-b border-white/10 text-slate-400">
+                <tr>
+                  <th className="py-1.5 pr-2">Rank</th>
+                  <th className="py-1.5 pr-2">Technique</th>
+                  <th className="py-1.5 pr-2">Score</th>
+                  <th className="py-1.5 pr-2">Tier</th>
+                  <th className="py-1.5">Hidden Chart Weights</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.06] text-slate-200">
+                {manifestProfile.techniquesMatrix.map((t) => (
+                  <tr
+                    key={t.id}
+                    className={
+                      t.tier === 'set_aagum'
+                        ? 'bg-emerald-500/[0.07]'
+                        : t.tier === 'set_aagadhu'
+                          ? 'bg-rose-500/[0.07]'
+                          : ''
+                    }
+                  >
+                    <td className="py-1.5 pr-2 tabular-nums">#{t.rank}</td>
+                    <td className="py-1.5 pr-2 font-semibold">{t.name}</td>
+                    <td className="py-1.5 pr-2 tabular-nums font-bold text-[#F9E8B0]">{t.score}%</td>
+                    <td className="py-1.5 pr-2 uppercase">{t.tier}</td>
+                    <td className="py-1.5 text-slate-300">{t.debugFactors}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
 
-          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2 text-[11px] text-slate-300">
+          <div className="grid grid-cols-1 gap-1.5 lg:grid-cols-2 text-[11px] text-slate-300 border-t border-white/[0.08] pt-3">
             <p>• {manifestProfile.debugWiring.eleventhDetail}</p>
             <p>• {manifestProfile.debugWiring.fifthDetail}</p>
             <p>• {manifestProfile.debugWiring.twelfthDetail}</p>
             <p>• {manifestProfile.debugWiring.secondDetail}</p>
             <p>• {manifestProfile.debugWiring.thirdDetail}</p>
             <p>• {manifestProfile.debugWiring.timingDetail}</p>
-            <p>• {manifestProfile.debugWiring.d9MaturityDetail}</p>
-            <p>• Selected: {manifestProfile.primaryTechniqueId}</p>
-          </div>
-          <div className="space-y-1 border-t border-white/[0.08] pt-2 text-[11px] text-slate-400">
-            {manifestProfile.debugWiring.notes.map((n, i) => (
-              <p key={i}>{n}</p>
-            ))}
           </div>
         </section>
       )}

@@ -37,7 +37,7 @@ export const CosmicBackdrop = memo(function CosmicBackdrop({ showMandala = true 
     let meteors: ShootingStar[] = [];
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       width = window.innerWidth;
       height = window.innerHeight;
       canvas.width = Math.floor(width * dpr);
@@ -47,9 +47,9 @@ export const CosmicBackdrop = memo(function CosmicBackdrop({ showMandala = true 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       const isMobile = width < 768;
-      const densityDivisor = isMobile ? 16000 : 9500;
-      const maxStars = isMobile ? 65 : 160;
-      const count = Math.min(maxStars, Math.floor((width * height) / densityDivisor));
+      const densityDivisor = isMobile ? 28000 : 22000;
+      const maxStars = isMobile ? 18 : 45;
+      const count = Math.min(maxStars, Math.max(10, Math.floor((width * height) / densityDivisor)));
       const tints = ['#FFFFFF', '#F9E8B0', '#DDD6FE', '#E2E8F0'];
       stars = Array.from({ length: count }, () => ({
         x: Math.random() * width,

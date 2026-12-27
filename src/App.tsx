@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarClock,
   Compass,
@@ -26,6 +26,28 @@ import { CosmicBackdrop } from './components/CosmicBackdrop';
 import { OnboardingGate } from './components/OnboardingGate';
 import { DailyPanchangamBar } from './components/DailyPanchangamBar';
 import { JathagamView } from './components/JathagamView';
+import { cancelAllActiveRequests } from './services/apiEngine';
+
+// Lazy chunk loaders reused for silent hover/focus prefetching (0ms tab switch)
+const TAB_LOADERS: Partial<Record<AppTab, () => Promise<unknown>>> = {
+  predictions: () => import('./components/PredictionsView'),
+  manifestation: () => import('./components/ManifestationStudioView'),
+  dasa: () => import('./components/DasaGocharaView'),
+  prashna: () => import('./components/PrashnaView'),
+  marriage: () => import('./components/MarriagePoruthamView'),
+  scanner: () => import('./components/CosmicScannerView'),
+  muhurtham: () => import('./components/MuhurthamFinderView'),
+  chat: () => import('./components/LiveChatView'),
+  voice: () => import('./components/LiveVoiceView'),
+};
+const prefetchedTabs = new Set<AppTab>();
+function prefetchTab(tab: AppTab) {
+  if (prefetchedTabs.has(tab)) return;
+  const loader = TAB_LOADERS[tab];
+  if (!loader) return;
+  prefetchedTabs.add(tab);
+  void loader();
+}
 
 // Code-split heavy views for ultra-fast first load
 const PredictionsView = lazy(() =>
@@ -58,6 +80,48 @@ const ManifestationStudioView = lazy(() =>
   }))
 );
 const AdminPinModal = lazy(() => import('./components/AdminPinModal'));
+
+interface SidebarNavItem {
+  id: AppTab;
+  label: string;
+  icon: typeof LayoutGrid;
+}
+
+const SidebarNavList = memo(function SidebarNavList({
+  items,
+  activeTab,
+  onSelect,
+}: {
+  items: SidebarNavItem[];
+  activeTab: AppTab;
+  onSelect: (tab: AppTab) => void;
+}) {
+  return (
+    <nav className="cosmic-scroll min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5 pb-3">
+      {items.map((item) => {
+        const Icon = item.icon;
+        const active = activeTab === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onSelect(item.id)}
+            onMouseEnter={() => prefetchTab(item.id)}
+            onFocus={() => prefetchTab(item.id)}
+            className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-[13.5px] leading-snug font-medium transition whitespace-nowrap ${
+              active
+                ? 'bg-[#E5C158]/14 text-[#F9E8B0] border border-[#E5C158]/28'
+                : 'border border-transparent text-slate-300 hover:bg-white/[0.04] hover:text-white'
+            }`}
+          >
+            <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#E5C158]' : 'text-slate-400'}`} />
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+});
 
 const PROFILES_KEY = 'astromind_profiles_v1';
 const ACTIVE_PROFILE_KEY = 'astromind_active_profile_v1';
@@ -166,6 +230,7 @@ export default function App() {
   }, [activeProfile]);
 
   const handleSaveProfile = useCallback((profile: BirthProfile) => {
+    cancelAllActiveRequests();
     setProfiles((prev) => {
       const exists = prev.some((p) => p.id === profile.id);
       return exists ? prev.map((p) => (p.id === profile.id ? profile : p)) : [...prev, profile];
@@ -178,12 +243,18 @@ export default function App() {
   const handleLanguageChange = useCallback(
     (lang: Language) => {
       if (!activeProfile) return;
+      cancelAllActiveRequests();
       setProfiles((prev) =>
         prev.map((p) => (p.id === activeProfile.id ? { ...p, language: lang } : p))
       );
     },
     [activeProfile]
   );
+
+  const handleSelectProfile = useCallback((nextId: string) => {
+    cancelAllActiveRequests();
+    setActiveId(nextId);
+  }, []);
 
   // Mandatory First-Opening Onboarding Gate (No Bypass)
   if (!activeProfile || !chart) {
@@ -228,27 +299,7 @@ export default function App() {
               </button>
             </div>
 
-            <nav className="cosmic-scroll min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5 pb-3">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-[13.5px] leading-snug font-medium transition whitespace-nowrap ${
-                      active
-                        ? 'bg-[#E5C158]/14 text-[#F9E8B0] border border-[#E5C158]/28'
-                        : 'border border-transparent text-slate-300 hover:bg-white/[0.04] hover:text-white'
-                    }`}
-                  >
-                    <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#E5C158]' : 'text-slate-400'}`} />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
+            <SidebarNavList items={navItems} activeTab={activeTab} onSelect={setActiveTab} />
           </div>
 
           {/* Family Profile Switcher & Language */}
@@ -269,7 +320,7 @@ export default function App() {
                 <UserCircle2 className="h-4 w-4 shrink-0 text-slate-400" />
                 <select
                   value={activeProfile.id}
-                  onChange={(e) => setActiveId(e.target.value)}
+                  onChange={(e) => handleSelectProfile(e.target.value)}
                   className="w-full truncate rounded-lg border border-white/10 bg-[#080C1D]/90 px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#E5C158]/50"
                 >
                   {profiles.map((p) => (
@@ -431,6 +482,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
+              onTouchStart={() => prefetchTab(item.id)}
               className={`flex min-w-[58px] shrink-0 flex-col items-center justify-center rounded-xl px-2 py-1.5 text-[10px] transition ${
                 active ? 'bg-[#E5C158]/16 text-[#F0D788]' : 'text-slate-400'
               }`}

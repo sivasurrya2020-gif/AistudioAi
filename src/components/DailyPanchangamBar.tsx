@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { Clock, ShieldAlert, ShieldCheck, Sun } from 'lucide-react';
 import { BirthProfile, JathagamChart } from '../types/astro';
 import { calculateDailyPanchangam } from '../lib/panchangamAndPrashna';
@@ -8,7 +8,10 @@ interface DailyPanchangamBarProps {
   chart: JathagamChart;
 }
 
-export function DailyPanchangamBar({ profile, chart }: DailyPanchangamBarProps) {
+export const DailyPanchangamBar = memo(function DailyPanchangamBar({
+  profile,
+  chart,
+}: DailyPanchangamBarProps) {
   const data = useMemo(() => calculateDailyPanchangam(chart), [chart]);
   const isTa = profile.language === 'ta';
 
@@ -101,4 +104,4 @@ export function DailyPanchangamBar({ profile, chart }: DailyPanchangamBarProps) 
       )}
     </section>
   );
-}
+});

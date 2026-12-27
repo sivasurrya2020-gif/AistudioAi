@@ -840,6 +840,84 @@ Make every bullet crisp, honest, deeply specific to real life, and completely fr
   }
 });
 
+// 4A. Instant Progressive 9-Pillar Predictions (Section-Delimiter SSE Stream)
+app.post('/api/astro/predictions-stream', async (req, res) => {
+  const { profile, chartCompact, chartSummary, language } = req.body as {
+    profile?: Record<string, unknown>;
+    chartCompact?: string;
+    chartSummary?: Record<string, unknown>;
+    language?: string;
+  };
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  try {
+    const systemInstruction = buildMasterPersonaInstruction(
+      language || 'en',
+      'Stream sharp, concise, brutally honest everyday real-life predictions using EXACT section markers. Start immediately with [[SECTION:HEADLINE]] so the user starts reading in under 1 second. ZERO JSON braces, ZERO markdown code fences, ZERO astrology jargon (no planets, houses, Lagna, Rasi, Dasa, Gochara).'
+    );
+
+    const compactData =
+      typeof chartCompact === 'string' && chartCompact.trim().length > 0
+        ? chartCompact.trim()
+        : JSON.stringify(chartSummary || {});
+
+    const prompt = `Profile: ${JSON.stringify(profile || {})}
+Compact Internal Chart Data (NEVER quote jargon): ${compactData}
+
+Output these exact markers in order with crisp, specific real-life lines (2–3 tight bullets or sentences each, ZERO filler):
+[[SECTION:HEADLINE]]
+One sharp 6–10 word personal headline for their current chapter.
+[[SECTION:OUTLOOK]]
+2 concise, grounded sentences covering momentum and cautions ahead.
+[[SECTION:TIMELINES]]
+4 short lines formatted as "Month YYYY – Month YYYY | Positive/Mixed/Warning: concise real-life shift".
+[[SECTION:CAREER]]
+Career & Business — 2 positive openings, 1 real friction, 1 practical next move.
+[[SECTION:FINANCE]]
+Finance & Wealth — cashflow, debt/saving leaks, best growth window.
+[[SECTION:MARRIAGE]]
+Love & Marriage — emotional compatibility rhythm, trust/patience guidance.
+[[SECTION:HEALTH]]
+Health & Energy — stress/sleep triggers and steady habit to protect energy.
+[[SECTION:EDUCATION]]
+Education & Skill Growth — strongest learning style and upgrade window.
+[[SECTION:PROPERTY]]
+Property & Vehicles — buy/hold timing and practical caution.
+[[SECTION:TRAVEL]]
+Travel & Relocation — realistic shift windows and purpose.
+[[SECTION:FAMILY]]
+Family & Children — domestic tone, boundaries, harmony step.
+[[SECTION:SPIRITUALITY]]
+Inner Peace — 1 gentle sentence mentioning quiet Brahma Muhurtham (3:00 AM – 5:00 AM) heartfelt prayer ONLY (no mantras/gemstones/rituals).`;
+
+    const stream = await streamInteractionWithFallback({
+      input: prompt,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: 'minimal' },
+    });
+
+    for await (const event of stream) {
+      if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+        res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
+      }
+    }
+    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+    res.end();
+  } catch (err) {
+    sendSseApiError(res, err);
+  }
+});
+
 // 4B. Personal Life Biography Streaming Engine (Past, Present, Future & Personality Evolution)
 app.post('/api/astro/life-biography-stream', async (req, res) => {
   const { profile, lifeFingerprint, language } = req.body as {
@@ -1200,20 +1278,21 @@ STRICT MANIFESTATION STUDIO GUARDRAILS (ZERO EXCEPTIONS):
 2. ZERO NUMEROLOGY / ANGEL NUMBERS: NEVER mention 369, 555, 777, 888, 11:11, 222, lucky numbers, or repeating-number methods.
 3. ZERO MANTRAS / SLOKAS / RITUALS: NEVER suggest mantras, beeja mantras, chanting, japa, slokas, gemstones, yantras, temples, or fasting rules.
 4. ZERO MUSIC / FREQUENCIES: NEVER mention 432Hz, 528Hz, binaural beats, subliminal tracks, or healing audio.
-5. STAY CONSISTENT WITH THE USER'S PRE-COMPUTED PROFILE: Use their exact primaryTechnique, phaseMode, goldenMonths, and bestTimeOfDay from the JSON below. Be warm, deeply realistic, and anti-cliché.
+5. STAY STRICTLY CONSISTENT WITH THE USER'S 12-TECHNIQUE MATRIX: Build their daily routine ONLY using their Top "setAagumTop3" techniques, phaseMode, goldenMonths, and bestTimeOfDay from the JSON below. Explicitly warn them NOT to waste time on one of their "setAagadhuAvoid" techniques for this goal. Be warm, deeply realistic, and anti-cliché.
 6. Return ONLY valid JSON matching the exact schema requested.`;
 
     const prompt = `User Wish / Goal: "${wish.trim()}"
 Profile: ${JSON.stringify(profile || {})}
-Private Pre-Computed Manifestation Profile (zero jargon): ${JSON.stringify(manifestationContext || {})}
+Private Pre-Computed 12-Technique Manifestation Matrix (zero jargon): ${JSON.stringify(manifestationContext || {})}
 
 Produce a deeply personalized, grounded manifestation blueprint strictly for this wish:
 - speedVerdict: MUST be strictly one of "Fast-Track Window", "Steady Step-by-Step", or "Foundation Phase" (aligned with phaseMode).
 - timelineNote: 1-2 honest, plain sentences mentioning realistic timing using the goldenMonths window from the JSON.
-- innerBlock: 1-2 sharp sentences identifying the exact emotional habit or doubt (e.g., overthinking, fear of asking, impatience, splitting focus) that could slow this wish down.
-- dailyPracticeSteps: 3 crisp, doable daily steps tailored directly to their primaryTechnique AND this exact wish.
+- innerBlock: 1-2 sharp sentences identifying the exact emotional habit or doubt (aligning with hiddenMainBlock) that could slow this wish down.
+- avoidWarning: 1 crisp sentence naming a specific technique from setAagadhuAvoid and telling them NOT to waste time forcing it for this wish (and briefly why).
+- dailyPracticeSteps: 3 crisp, doable daily steps combining their Top 1–2 setAagumTop3 techniques AND this exact wish.
 - personalScript: A ready-to-use 3 to 4 line present-tense personal intention script written naturally in the requested language — grounded, believable, calm, NO mantras, NO angel numbers.
-- realWorldActions: 3 concrete, physical real-world actions they MUST pair with their daily practice to actually achieve this wish.
+- realWorldActions: 2–3 concrete, physical real-world actions they MUST pair with their daily practice to actually unlock this wish.
 - bestTimeReminder: 1 concise line naming their exact ideal daily window (e.g., right before sleep or Brahma Muhurtham 3:00 AM – 5:00 AM quiet clarity).`;
 
     const stream = await streamInteractionWithFallback({
@@ -1233,6 +1312,7 @@ Produce a deeply personalized, grounded manifestation blueprint strictly for thi
             },
             timelineNote: { type: 'string' },
             innerBlock: { type: 'string' },
+            avoidWarning: { type: 'string' },
             dailyPracticeSteps: { type: 'array', items: { type: 'string' } },
             personalScript: { type: 'string' },
             realWorldActions: { type: 'array', items: { type: 'string' } },
@@ -1242,6 +1322,7 @@ Produce a deeply personalized, grounded manifestation blueprint strictly for thi
             'speedVerdict',
             'timelineNote',
             'innerBlock',
+            'avoidWarning',
             'dailyPracticeSteps',
             'personalScript',
             'realWorldActions',
@@ -2053,6 +2134,8 @@ wss.on('connection', (clientWs: WebSocket) => {
       chartSummary?: Record<string, unknown>;
       manifestationContext?: {
         primaryTechniqueTitle?: string;
+        masterFormulaHeadline?: string;
+        hiddenMainBlock?: string;
         whyItWorksForYou?: string;
         dailyDuration?: string;
         bestTimeOfDay?: string;
@@ -2061,6 +2144,9 @@ wss.on('connection', (clientWs: WebSocket) => {
         goldenMonths?: string[];
         doDailySteps?: string[];
         stopDoingList?: string[];
+        setAagumTop3?: Array<{ name: string; score: number; why: string }>;
+        setAagadhuAvoid?: Array<{ name: string; score: number; why: string }>;
+        fullMatrixSummary?: string;
         activeWish?: string;
         activeScript?: string;
         activeWishesCount?: number;
@@ -2152,13 +2238,14 @@ ${JSON.stringify(mc)}`
 ${pronunciationRules}
 
 LIVE MANIFESTATION COACHING RULES:
-1. Coach ${userName} strictly around their personalized primary method: "${manCtx.primaryTechniqueTitle || ''}" (${manCtx.dailyDuration || ''}, best time: ${manCtx.bestTimeOfDay || ''}) and current phase: "${manCtx.phaseLabel || ''}".
-2. If they share an active wish (${manCtx.activeWish || 'none yet'}), help them refine their calm present-tense script and pair it with ONE realistic physical action today.
-3. STRICT EXCLUSIONS: ZERO astrology jargon (no planets, houses, Lagna, Rasi, Nakshatra, Dasa, Gochara). ZERO numerology or angel numbers (no 369, 555, 777, 11:11, lucky numbers). ZERO mantras, slokas, chanting, gemstones, or rituals. ZERO background music or healing frequencies.
-4. Keep every spoken turn warm, calm, grounded, and short (2 to 4 everyday sentences).
-5. If they ask for inner calm or divine support, mention only quiet heartfelt Brahma Muhurtham (3:00 AM – 5:00 AM) prayer to the exact Deity inside \`brahmaMuhurthamAnchor\`.
+1. Coach ${userName} strictly around their exact Master Formula ("${manCtx.masterFormulaHeadline || manCtx.primaryTechniqueTitle || ''}", ${manCtx.dailyDuration || ''}, best time: ${manCtx.bestTimeOfDay || ''}) and phase: "${manCtx.phaseLabel || ''}".
+2. If they ask whether ANY specific technique suits them (e.g., Water Manifestation, Scripting, Visualization, Mirror Work, Vision Board, Gratitude, Detachment, Walking, Pillow Method, Brahma Muhurtham), check \`setAagumTop3\`, \`setAagadhuAvoid\`, and \`fullMatrixSummary\` immediately and answer with their exact percentage and honest real-life reason!
+3. If they share an active wish (${manCtx.activeWish || 'none yet'}), help them refine a calm everyday present-tense script using their Top 2 winning techniques and pair it with ONE realistic physical action today.
+4. STRICT EXCLUSIONS: ZERO astrology jargon (no planets, houses, Lagna, Rasi, Nakshatra, Dasa, Gochara). ZERO numerology or angel numbers (no 369, 555, 777, 11:11, lucky numbers). ZERO mantras, slokas, chanting, gemstones, or rituals. ZERO background music or healing frequencies.
+5. Keep every spoken turn warm, calm, grounded, and short (2 to 4 everyday sentences).
+6. If they ask for inner calm or divine support, mention only quiet heartfelt Brahma Muhurtham (3:00 AM – 5:00 AM) prayer to the exact Deity inside \`brahmaMuhurthamAnchor\`.
 
-PRIVATE MANIFESTATION CONTEXT:
+PRIVATE 12-TECHNIQUE MANIFESTATION CONTEXT:
 ${JSON.stringify(manCtx)}`
               : `You are AstroMind Guru, a warm, compassionate life guide with 50 years of classical Vedic & Tamil Jathagam wisdom, speaking on a live one-on-one phone call with ${userName}.
 

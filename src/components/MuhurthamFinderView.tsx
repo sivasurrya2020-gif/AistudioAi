@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import { CalendarClock, Clock, ShieldCheck } from 'lucide-react';
-import { BirthProfile, JathagamChart, MuhurthamEventType } from '../types/astro';
-import { findTopMuhurthams, MUHURTHAM_EVENT_OPTIONS } from '../lib/muhurthamEngine';
+import { BirthProfile, JathagamChart, MuhurthamEventType, MuhurthamWindow } from '../types/astro';
+import { findTopMuhurthamsAsync, MUHURTHAM_EVENT_OPTIONS } from '../lib/muhurthamEngine';
 
 interface MuhurthamFinderViewProps {
   profile: BirthProfile;
@@ -24,10 +24,22 @@ export function MuhurthamFinderView({ profile, chart }: MuhurthamFinderViewProps
       : end.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
   }, [startDate]);
 
-  const windows = useMemo(
-    () => findTopMuhurthams(chart, eventType, 30, startDate),
-    [chart, eventType, startDate]
-  );
+  const [windows, setWindows] = useState<MuhurthamWindow[]>([]);
+  const [scanning, setScanning] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setScanning(true);
+    void findTopMuhurthamsAsync(chart, eventType, 30, startDate, 6).then((result) => {
+      if (!cancelled) {
+        setWindows(result);
+        setScanning(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [chart, eventType, startDate]);
 
   return (
     <motion.div
@@ -99,6 +111,13 @@ export function MuhurthamFinderView({ profile, chart }: MuhurthamFinderViewProps
 
       {/* Top 3 Auspicious Windows */}
       <section className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+        {scanning && windows.length === 0 &&
+          Array.from({ length: 3 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="glass-panel h-72 animate-pulse rounded-2xl border border-white/[0.06] bg-white/[0.03]"
+            />
+          ))}
         {windows.map((w) => (
           <div
             key={w.isoDate}

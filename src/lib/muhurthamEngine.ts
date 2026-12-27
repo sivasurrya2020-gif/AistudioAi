@@ -216,6 +216,88 @@ export function findTopMuhurthams(
   }));
 }
 
+export async function findTopMuhurthamsAsync(
+  chart: JathagamChart,
+  eventType: MuhurthamEventType,
+  windowDays = 30,
+  startDateIso?: string,
+  batchSize = 6
+): Promise<MuhurthamWindow[]> {
+  const prefs = EVENT_PREFS[eventType];
+  const baseDate = (() => {
+    if (startDateIso && /^\d{4}-\d{2}-\d{2}$/.test(startDateIso)) {
+      const [y, m, d] = startDateIso.split('-').map(Number);
+      const parsed = new Date(y, m - 1, d, 9, 30, 0);
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 30, 0);
+  })();
+  const candidates: Omit<MuhurthamWindow, 'rank'>[] = [];
+
+  for (let d = 0; d < windowDays; d++) {
+    if (d > 0 && d % batchSize === 0) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    }
+    const dt = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + d, 9, 30, 0);
+    const wd = dt.getDay();
+    const moonSid = getSidereal(Astronomy.Body.Moon, dt);
+    const sunSid = getSidereal(Astronomy.Body.Sun, dt);
+    const moonRasi = Math.floor(moonSid / 30);
+    const moonNakIdx = Math.floor(moonSid / NAK_SPAN);
+    const chandrabalamHouse = ((moonRasi - chart.moonRasi.index + 12) % 12) + 1;
+    if (chandrabalamHouse === 8) continue;
+
+    const tithiDiff = norm360(moonSid - sunSid);
+    const tithiIdx = Math.floor(tithiDiff / 12);
+    const paksha = tithiIdx < 15 ? 'Shukla Paksha' : 'Krishna Paksha';
+    const tithi = tithiIdx === 29 ? 'Amavasya' : TITHI_NAMES[tithiIdx % 15];
+    let tithiBonus = 0;
+    if (tithi === 'Amavasya') tithiBonus = -26;
+    else if (['Dwitiya', 'Tritiya', 'Panchami', 'Saptami', 'Dashami', 'Ekadashi', 'Trayodashi', 'Purnima'].includes(tithi)) tithiBonus = 12;
+    else if (['Ashtami', 'Navami', 'Chaturthi', 'Chaturdashi'].includes(tithi)) tithiBonus = -12;
+    if (paksha === 'Shukla Paksha') tithiBonus += 6;
+
+    const yogaIdx = Math.floor(norm360(moonSid + sunSid) / NAK_SPAN);
+    const yoga = YOGA_NAMES[yogaIdx] || 'Siddha';
+    const yogaBonus = AUSPICIOUS_YOGAS.has(yoga) ? 8 : AVOID_YOGAS.has(yoga) ? -10 : 0;
+    const karana = getKaranaName(tithiDiff);
+    const karanaBonus = karana === 'Vishti' ? -14 : ['Bava', 'Balava', 'Kaulava', 'Taitila', 'Gara', 'Vanija'].includes(karana) ? 5 : -6;
+    const distNak = ((moonNakIdx - chart.moonRasi.nakshatraIndex + 27) % 27) + 1;
+    const taraNum = ((distNak - 1) % 9) + 1;
+    const tara = TARA_INFO[taraNum - 1];
+    const chandraBonus = [1, 3, 6, 7, 10, 11].includes(chandrabalamHouse) ? 14 : [4, 12].includes(chandrabalamHouse) ? -8 : 2;
+    const nakBonus = prefs.nakIndices.includes(moonNakIdx) ? 14 : -4;
+    const dayBonus = prefs.weekdays.includes(wd) ? 8 : -4;
+    const score = Math.max(25, Math.min(98, Math.round(45 + tara.bonus + chandraBonus + tithiBonus + yogaBonus + karanaBonus + nakBonus + dayBonus)));
+    const safeWin = SAFE_WINDOWS[wd]?.[d % 2] || '9:15 AM – 10:30 AM';
+
+    candidates.push({
+      isoDate: dt.toISOString().slice(0, 10),
+      displayDate: dt.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
+      weekday: WEEKDAYS[wd],
+      weekdayTamil: WEEKDAYS_TAMIL[wd],
+      timeWindow: safeWin,
+      score,
+      tithi,
+      paksha,
+      nakshatra: NAKSHATRAS[moonNakIdx].name,
+      nakshatraTamil: NAKSHATRAS[moonNakIdx].tamil,
+      yoga,
+      karana,
+      tarabalamName: tara.name,
+      tarabalamTamil: tara.tamil,
+      chandrabalamHouse,
+      avoidedRahuKalam: RAHU_KALAM[wd],
+      avoidedYamagandam: YAMAGANDAM[wd],
+      highlightReason: `${tara.name} Tarabalam + ${chandrabalamHouse}th-house Chandrabalam with ${NAKSHATRAS[moonNakIdx].name} supports ${prefs.reasonTag}.`,
+    });
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates.slice(0, 3).map((item, idx) => ({ ...item, rank: idx + 1 }));
+}
+
 export const MUHURTHAM_EVENT_OPTIONS: { id: MuhurthamEventType; label: string; tamil: string }[] =
   (Object.keys(EVENT_PREFS) as MuhurthamEventType[]).map((id) => ({
     id,

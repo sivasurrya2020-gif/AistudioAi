@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, MapPin, Search, X } from 'lucide-react';
 import { PlaceResult } from '../types/astro';
+import { fetchWithWatchdog, readGeoCache, writeGeoCache } from '../services/apiEngine';
 
 interface PlaceAutocompleteProps {
   label?: string;
@@ -152,7 +153,7 @@ export function PlaceAutocomplete({
     }
 
     const cacheKey = `${trimmed.toLowerCase()}|${dob || ''}`;
-    const cached = getCachedCities(cacheKey);
+    const cached = getCachedCities(cacheKey) || readGeoCache<PlaceResult[]>(cacheKey);
     if (cached) {
       searchAbortRef.current?.abort();
       setResults(cached);
@@ -170,9 +171,10 @@ export function PlaceAutocomplete({
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch(
+        const res = await fetchWithWatchdog(
           `/api/geocode?q=${encodeURIComponent(trimmed)}${dob ? `&date=${encodeURIComponent(dob)}` : ''}`,
-          { signal: controller.signal }
+          { method: 'GET' },
+          controller.signal
         );
         const data = await res.json();
         if (!res.ok) {
@@ -180,7 +182,10 @@ export function PlaceAutocomplete({
           setResults([]);
         } else {
           const list = Array.isArray(data.results) ? (data.results as PlaceResult[]) : [];
-          if (list.length > 0) setCachedCities(cacheKey, list);
+          if (list.length > 0) {
+            setCachedCities(cacheKey, list);
+            writeGeoCache(cacheKey, list);
+          }
           setResults(list);
           setOpen(true);
         }

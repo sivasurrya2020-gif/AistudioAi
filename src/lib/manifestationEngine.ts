@@ -2,24 +2,44 @@ import {
   Dignity,
   JathagamChart,
   Language,
+  ManifestationMatrixItem,
   ManifestationProfile,
   ManifestationTechniqueId,
+  ManifestationTier,
   PlanetId,
 } from '../types/astro';
 import { getPublicSingleRemedy } from './singleRemedy';
 import { RASIS } from './constants';
 
 const DIGNITY_PTS: Record<Dignity, number> = {
-  Exalted: 26,
-  Own: 20,
-  Friendly: 12,
-  Neutral: 4,
-  Enemy: -8,
+  Exalted: 24,
+  Own: 18,
+  Friendly: 11,
+  Neutral: 3,
+  Enemy: -9,
   Debilitated: -16,
 };
 
 const clamp = (val: number, min: number, max: number) =>
   Math.max(min, Math.min(max, Math.round(val)));
+
+// Element mapping by sidereal rasi index (0=Aries .. 11=Pisces)
+const RASI_ELEMENT: Record<number, 'Fire' | 'Earth' | 'Air' | 'Water'> = {
+  0: 'Fire',
+  1: 'Earth',
+  2: 'Air',
+  3: 'Water',
+  4: 'Fire',
+  5: 'Earth',
+  6: 'Air',
+  7: 'Water',
+  8: 'Fire',
+  9: 'Earth',
+  10: 'Air',
+  11: 'Water',
+};
+
+const MOVABLE_RASIS = new Set([0, 3, 6, 9]);
 
 function getPlanet(chart: JathagamChart, id: PlanetId) {
   return chart.planets.find((p) => p.id === id) || chart.planets[0];
@@ -33,6 +53,17 @@ function getShadbala(chart: JathagamChart, id: PlanetId): number {
   return chart.shadbala.find((s) => s.planet === id)?.scorePercent ?? 52;
 }
 
+function planetPower(chart: JathagamChart, id: PlanetId): number {
+  const p = getPlanet(chart, id);
+  const shad = getShadbala(chart, id);
+  const houseBonus = [1, 2, 4, 5, 9, 10, 11].includes(p.house)
+    ? 8
+    : [6, 8, 12].includes(p.house)
+      ? -10
+      : 0;
+  return clamp(50 + DIGNITY_PTS[p.dignity] * 0.8 + (shad - 50) * 0.5 + houseBonus, 16, 98);
+}
+
 function scoreHouseWiring(chart: JathagamChart, houseNum: number): number {
   const h = getHouse(chart, houseNum);
   const lordP = getPlanet(chart, h.lord);
@@ -41,14 +72,18 @@ function scoreHouseWiring(chart: JathagamChart, houseNum: number): number {
   const benefics: PlanetId[] = ['Jupiter', 'Venus', 'Mercury', 'Moon'];
   const benOcc = h.occupants.filter((p) => benefics.includes(p)).length;
   const malOcc = h.occupants.filter((p) => ['Saturn', 'Mars', 'Rahu', 'Ketu'].includes(p)).length;
-  const jupAsp = h.aspectedBy.includes('Jupiter') ? 10 : 0;
-  const placementBonus = [1, 2, 4, 5, 9, 10, 11].includes(h.lordHouse) ? 8 : [6, 8, 12].includes(h.lordHouse) ? -9 : 0;
+  const jupAsp = h.aspectedBy.includes('Jupiter') ? 9 : 0;
+  const placementBonus = [1, 2, 4, 5, 9, 10, 11].includes(h.lordHouse)
+    ? 8
+    : [6, 8, 12].includes(h.lordHouse)
+      ? -9
+      : 0;
 
   return clamp(
     50 +
-      DIGNITY_PTS[lordP.dignity] * 0.75 +
-      (lordShad - 50) * 0.45 +
-      (sav - 28) * 1.8 +
+      DIGNITY_PTS[lordP.dignity] * 0.72 +
+      (lordShad - 50) * 0.42 +
+      (sav - 28) * 1.9 +
       benOcc * 7 -
       malOcc * 4 +
       jupAsp +
@@ -56,6 +91,27 @@ function scoreHouseWiring(chart: JathagamChart, houseNum: number): number {
     18,
     98
   );
+}
+
+function computeElements(chart: JathagamChart) {
+  const counts = { Fire: 0, Earth: 0, Air: 0, Water: 0 };
+  // Lagna gets extra weight
+  counts[RASI_ELEMENT[chart.lagna.rasiIndex]] += 2;
+  // Moon & Sun get slightly higher weight
+  for (const p of chart.planets) {
+    const w = p.id === 'Moon' || p.id === 'Sun' ? 1.5 : 1;
+    counts[RASI_ELEMENT[p.rasiIndex]] += w;
+  }
+  const rounded = {
+    Fire: Math.round(counts.Fire * 10) / 10,
+    Earth: Math.round(counts.Earth * 10) / 10,
+    Air: Math.round(counts.Air * 10) / 10,
+    Water: Math.round(counts.Water * 10) / 10,
+  };
+  const entries = (Object.entries(rounded) as Array<[keyof typeof rounded, number]>).sort(
+    (a, b) => b[1] - a[1]
+  );
+  return { counts: rounded, dominant: entries[0][0], secondary: entries[1][0] };
 }
 
 function computeUpcomingGoldenMonths(chart: JathagamChart, lang: Language): string[] {
@@ -78,8 +134,10 @@ function computeUpcomingGoldenMonths(chart: JathagamChart, lang: Language): stri
     const probe = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 15));
     const iso = probe.toISOString().slice(0, 10);
     const maha = chart.dashas.find((d) => iso >= d.startDate && iso <= d.endDate) || chart.currentDasa.maha;
-    const bhukti = maha.subPeriods?.find((b) => iso >= b.startDate && iso <= b.endDate) || chart.currentDasa.bhukti;
-    const antara = bhukti.subPeriods?.find((a) => iso >= a.startDate && iso <= a.endDate) || chart.currentDasa.antara;
+    const bhukti =
+      maha.subPeriods?.find((b) => iso >= b.startDate && iso <= b.endDate) || chart.currentDasa.bhukti;
+    const antara =
+      bhukti.subPeriods?.find((a) => iso >= a.startDate && iso <= a.endDate) || chart.currentDasa.antara;
 
     const score =
       (favorablePlanets.has(bhukti.lord) ? 2 : 0) +
@@ -100,13 +158,701 @@ function computeUpcomingGoldenMonths(chart: JathagamChart, lang: Language): stri
   return months;
 }
 
+interface RawTechniqueSpec {
+  id: ManifestationTechniqueId;
+  rawScore: number;
+  debugFactors: string;
+}
+
+/**
+ * Deterministic 12-Technique Chart Compatibility Matrix Scorer.
+ * Strictly uses exact D1, D9, Lagna, Moon, Elements, Houses (1..12), and active Dasa-Bhukti.
+ * Normalizes cleanly into a realistic 18%..96% spread so every unique chart produces a distinct ranking.
+ */
+export function scoreAllManifestationTechniques(
+  chart: JathagamChart,
+  language: Language = 'en'
+): {
+  matrix: ManifestationMatrixItem[];
+  elements: ReturnType<typeof computeElements>;
+  scores: {
+    h1: number;
+    h2: number;
+    h3: number;
+    h4: number;
+    h5: number;
+    h8: number;
+    h9: number;
+    h10: number;
+    h11: number;
+    h12: number;
+    moonP: number;
+    mercP: number;
+    venusP: number;
+    jupP: number;
+    sunP: number;
+    marsP: number;
+    satP: number;
+    ketuP: number;
+    overthinkingRisk: number;
+    currentTimingScore: number;
+    identityActionScore: number;
+    moonAndTwelfthScore: number;
+    thirdHouseMercuryScore: number;
+  };
+} {
+  const isTa = language === 'ta';
+  const isTg = language === 'tanglish';
+
+  const h1 = scoreHouseWiring(chart, 1);
+  const h2 = scoreHouseWiring(chart, 2);
+  const h3 = scoreHouseWiring(chart, 3);
+  const h4 = scoreHouseWiring(chart, 4);
+  const h5 = scoreHouseWiring(chart, 5);
+  const h8 = scoreHouseWiring(chart, 8);
+  const h9 = scoreHouseWiring(chart, 9);
+  const h10 = scoreHouseWiring(chart, 10);
+  const h11 = scoreHouseWiring(chart, 11);
+  const h12 = scoreHouseWiring(chart, 12);
+
+  const sun = getPlanet(chart, 'Sun');
+  const moon = getPlanet(chart, 'Moon');
+  const mars = getPlanet(chart, 'Mars');
+  const mercury = getPlanet(chart, 'Mercury');
+  const jupiter = getPlanet(chart, 'Jupiter');
+  const venus = getPlanet(chart, 'Venus');
+  const saturn = getPlanet(chart, 'Saturn');
+  const rahu = getPlanet(chart, 'Rahu');
+  const ketu = getPlanet(chart, 'Ketu');
+
+  const sunP = planetPower(chart, 'Sun');
+  const moonP = planetPower(chart, 'Moon');
+  const marsP = planetPower(chart, 'Mars');
+  const mercP = planetPower(chart, 'Mercury');
+  const venusP = planetPower(chart, 'Venus');
+  const jupP = planetPower(chart, 'Jupiter');
+  const satP = planetPower(chart, 'Saturn');
+  const ketuP = planetPower(chart, 'Ketu');
+
+  const elements = computeElements(chart);
+  const el = elements.counts;
+  const totalEl = Math.max(1, el.Fire + el.Earth + el.Air + el.Water);
+  const fireRatio = el.Fire / totalEl;
+  const earthRatio = el.Earth / totalEl;
+  const airRatio = el.Air / totalEl;
+  const waterRatio = el.Water / totalEl;
+
+  // D9 maturity bonuses
+  const d9LagnaEl = RASI_ELEMENT[chart.vargas.D9.lagnaRasiIndex];
+  const d9MoonEl = RASI_ELEMENT[chart.vargas.D9.planetRasis.Moon];
+  const d9VenusEl = RASI_ELEMENT[chart.vargas.D9.planetRasis.Venus];
+  const d9MarsEl = RASI_ELEMENT[chart.vargas.D9.planetRasis.Mars];
+
+  // Restlessness / movable energy
+  const movableCount =
+    (MOVABLE_RASIS.has(chart.lagna.rasiIndex) ? 1.5 : 0) +
+    (MOVABLE_RASIS.has(moon.rasiIndex) ? 1.5 : 0) +
+    (MOVABLE_RASIS.has(mars.rasiIndex) ? 1 : 0) +
+    (MOVABLE_RASIS.has(mercury.rasiIndex) ? 0.8 : 0);
+
+  // Overthinking & clinging risk
+  const overthinkingRisk = clamp(
+    40 +
+      ([6, 8, 12].includes(moon.house) ? 18 : 0) +
+      (moon.house === rahu.house || moon.house === saturn.house || moon.house === ketu.house ? 18 : 0) +
+      (getHouse(chart, 12).occupants.includes('Rahu') || getHouse(chart, 12).occupants.includes('Moon') ? 9 : 0) +
+      (moon.dignity === 'Debilitated' || moon.dignity === 'Enemy' ? 12 : 0) +
+      (RASI_ELEMENT[moon.rasiIndex] === 'Water' || RASI_ELEMENT[moon.rasiIndex] === 'Air' ? 6 : 0) -
+      (moon.house === jupiter.house || getHouse(chart, moon.house).aspectedBy.includes('Jupiter') ? 13 : 0),
+    18,
+    96
+  );
+
+  // Active Dasa-Bhukti & Gochara speed
+  const favTransits = chart.gochara.filter((t) => t.status === 'Favorable').length;
+  const hardTransits = chart.gochara.filter((t) => t.status === 'Challenging').length;
+  const mahaP = getPlanet(chart, chart.currentDasa.maha.lord);
+  const bhuktiP = getPlanet(chart, chart.currentDasa.bhukti.lord);
+
+  const currentTimingScore = clamp(
+    48 +
+      (getShadbala(chart, chart.currentDasa.maha.lord) - 50) * 0.3 +
+      (getShadbala(chart, chart.currentDasa.bhukti.lord) - 50) * 0.38 +
+      DIGNITY_PTS[bhuktiP.dignity] * 0.45 +
+      ([1, 2, 5, 9, 10, 11].includes(bhuktiP.house) ? 9 : [6, 8, 12].includes(bhuktiP.house) ? -11 : 0) +
+      (favTransits - hardTransits) * 4,
+    18,
+    96
+  );
+
+  // Active Dasa subtle boost for matching planetary methods
+  const activeLords = new Set<PlanetId>([chart.currentDasa.maha.lord, chart.currentDasa.bhukti.lord]);
+  const dasaBoost = (ids: PlanetId[]) => (ids.some((id) => activeLords.has(id)) ? 6 : 0);
+
+  // Unique 12 deterministic raw scores (every chart produces distinct spread)
+  const rawSpecs: RawTechniqueSpec[] = [
+    {
+      id: 'self_talk',
+      rawScore:
+        mercP * 0.30 +
+        moonP * 0.24 +
+        h2 * 0.20 +
+        h3 * 0.16 +
+        airRatio * 22 +
+        (d9MoonEl === 'Air' ? 5 : 0) +
+        dasaBoost(['Mercury', 'Moon']),
+      debugFactors: `Me:${mercP} Mo:${moonP} H2:${h2} H3:${h3} Air:${(airRatio * 100).toFixed(0)}%`,
+    },
+    {
+      id: 'visualization',
+      rawScore:
+        moonP * 0.28 +
+        venusP * 0.24 +
+        h5 * 0.24 +
+        h12 * 0.14 +
+        (waterRatio + fireRatio) * 14 +
+        (d9VenusEl === 'Water' || d9VenusEl === 'Fire' ? 6 : 0) +
+        dasaBoost(['Moon', 'Venus']),
+      debugFactors: `Mo:${moonP} Ve:${venusP} H5:${h5} H12:${h12} Wa+Fi:${((waterRatio + fireRatio) * 100).toFixed(0)}%`,
+    },
+    {
+      id: 'scripting',
+      rawScore:
+        mercP * 0.34 +
+        h3 * 0.28 +
+        earthRatio * 22 +
+        airRatio * 18 +
+        (satP > 60 ? 6 : -4) -
+        (movableCount >= 3.5 ? 10 : 0) +
+        dasaBoost(['Mercury', 'Saturn']),
+      debugFactors: `Me:${mercP} H3:${h3} Ea:${(earthRatio * 100).toFixed(0)}% Ai:${(airRatio * 100).toFixed(0)}% Mov:${movableCount}`,
+    },
+    {
+      id: 'gratitude_journaling',
+      rawScore:
+        jupP * 0.34 +
+        moonP * 0.20 +
+        h4 * 0.24 +
+        h9 * 0.22 +
+        (earthRatio + waterRatio) * 10 +
+        (d9LagnaEl === 'Water' || d9LagnaEl === 'Earth' ? 5 : 0) +
+        dasaBoost(['Jupiter', 'Moon']),
+      debugFactors: `Ju:${jupP} Mo:${moonP} H4:${h4} H9:${h9}`,
+    },
+    {
+      id: 'water_manifestation',
+      rawScore:
+        moonP * 0.30 +
+        venusP * 0.20 +
+        h4 * 0.20 +
+        h12 * 0.18 +
+        waterRatio * 42 +
+        (RASI_ELEMENT[moon.rasiIndex] === 'Water' ? 11 : 0) +
+        (d9MoonEl === 'Water' ? 6 : 0) +
+        dasaBoost(['Moon', 'Venus']),
+      debugFactors: `Mo:${moonP} Ve:${venusP} H4:${h4} H12:${h12} Water:${(waterRatio * 100).toFixed(0)}%`,
+    },
+    {
+      id: 'pillow_method',
+      rawScore:
+        h12 * 0.34 +
+        moonP * 0.28 +
+        ketuP * 0.18 +
+        (RASI_ELEMENT[moon.rasiIndex] === 'Water' ? 10 : 0) +
+        (getHouse(chart, 12).occupants.length > 0 ? 7 : 0) -
+        (overthinkingRisk > 78 ? 8 : 0) +
+        dasaBoost(['Moon', 'Ketu']),
+      debugFactors: `H12:${h12} Mo:${moonP} Ke:${ketuP} Overthink:${overthinkingRisk}`,
+    },
+    {
+      id: 'mirror_work',
+      rawScore:
+        sunP * 0.32 +
+        h1 * 0.26 +
+        h2 * 0.28 +
+        fireRatio * 20 +
+        (getHouse(chart, 2).occupants.includes('Jupiter') || getHouse(chart, 2).occupants.includes('Sun')
+          ? 8
+          : 0) -
+        (sun.dignity === 'Debilitated' || h2 < 45 ? 10 : 0) +
+        dasaBoost(['Sun']),
+      debugFactors: `Su:${sunP} H1:${h1} H2:${h2} Fire:${(fireRatio * 100).toFixed(0)}%`,
+    },
+    {
+      id: 'vision_board',
+      rawScore:
+        venusP * 0.32 +
+        h2 * 0.18 +
+        h5 * 0.22 +
+        h11 * 0.24 +
+        (earthRatio + fireRatio) * 10 -
+        (overthinkingRisk > 74 ? 9 : 0) +
+        dasaBoost(['Venus', 'Rahu']),
+      debugFactors: `Ve:${venusP} H2:${h2} H5:${h5} H11:${h11}`,
+    },
+    {
+      id: 'act_as_if',
+      rawScore:
+        marsP * 0.30 +
+        sunP * 0.22 +
+        h1 * 0.18 +
+        h10 * 0.22 +
+        h11 * 0.14 +
+        (fireRatio + earthRatio) * 16 +
+        (d9MarsEl === 'Fire' || d9MarsEl === 'Earth' ? 5 : 0) +
+        dasaBoost(['Mars', 'Sun']),
+      debugFactors: `Ma:${marsP} Su:${sunP} H1:${h1} H10:${h10} H11:${h11}`,
+    },
+    {
+      id: 'detachment_release',
+      rawScore:
+        satP * 0.22 +
+        ketuP * 0.22 +
+        h8 * 0.16 +
+        h12 * 0.16 +
+        overthinkingRisk * 0.38 +
+        (currentTimingScore < 50 ? 10 : 0) +
+        dasaBoost(['Saturn', 'Ketu']),
+      debugFactors: `Sa:${satP} Ke:${ketuP} H8:${h8} H12:${h12} Overthink:${overthinkingRisk}`,
+    },
+    {
+      id: 'walking_intention',
+      rawScore:
+        marsP * 0.28 +
+        h3 * 0.24 +
+        movableCount * 11 +
+        fireRatio * 18 +
+        (earthRatio < 0.25 ? 8 : -6) +
+        dasaBoost(['Mars', 'Rahu', 'Mercury']),
+      debugFactors: `Ma:${marsP} H3:${h3} Mov:${movableCount.toFixed(1)} Fire:${(fireRatio * 100).toFixed(0)}%`,
+    },
+    {
+      id: 'brahma_muhurtham_quiet',
+      rawScore:
+        h5 * 0.24 +
+        h9 * 0.28 +
+        jupP * 0.20 +
+        sunP * 0.12 +
+        ketuP * 0.16 +
+        ((chart.ashtakavarga.sarvaByHouse[8] ?? 28) >= 29 ? 7 : 0) +
+        dasaBoost(['Jupiter', 'Sun', 'Ketu']),
+      debugFactors: `H5:${h5} H9:${h9} Ju:${jupP} Su:${sunP} Ke:${ketuP}`,
+    },
+  ];
+
+  // Spread raw scores cleanly into realistic 22%..95% compatibility range while strictly preserving relative differences
+  const rawVals = rawSpecs.map((r) => r.rawScore);
+  const minRaw = Math.min(...rawVals);
+  const maxRaw = Math.max(...rawVals);
+  const span = Math.max(8, maxRaw - minRaw);
+
+  const normalized = rawSpecs
+    .map((r) => {
+      const pct = clamp(24 + ((r.rawScore - minRaw) / span) * 70, 20, 96);
+      return { ...r, score: pct };
+    })
+    .sort((a, b) => b.score - a.score || b.rawScore - a.rawScore);
+
+  // Content library for all 12 techniques (ZERO jargon, ZERO angel numbers, ZERO mantras, ZERO audio)
+  const copyMap: Record<
+    ManifestationTechniqueId,
+    {
+      name: string;
+      tamilName: string;
+      bestTime: string;
+      whyGood: string;
+      whyBad: string;
+      supportNote: string;
+      steps: string[];
+    }
+  > = {
+    self_talk: {
+      name: isTg ? 'Self-Talk (Inner Dialogue)' : 'Self-Talk (Inner Dialogue)',
+      tamilName: 'உள்மன உரையாடல்',
+      bestTime: isTa ? 'நாள் முழுவதும் (சிறிய 1 நிமிட இடைவெளிகள்)' : 'Short 1-minute resets during the day',
+      whyGood: isTa
+        ? 'உங்கள் மனம் எப்போதும் உள்ளுக்குள் பேசிக்கொண்டே இருப்பதால், எதிர்மறை வாக்கியங்களை அமைதியான நேர்மறை உரையாடலாக மாற்றினாலே முடிவுகள் வேகமாகத் திரும்பும்.'
+        : isTg
+          ? 'Unga mind nonstop-a inner dialogue run pannum. Anxious thoughts-a calm grounded self-talk-a shift pannaa confidence & results super fast-a maarum.'
+          : 'Your mind constantly runs an internal commentary. Replacing harsh self-doubt with calm, believable inner sentences shifts your decisions and results faster than long rituals.',
+      whyBad: isTa
+        ? 'நீங்கள் எப்போதும் உள்ளுக்குள் சொற்களை மாற்றிக்கொண்டே இருந்தால் உங்கள் மனம் சோர்வடைந்து செயற்கையாக உணரும்.'
+        : 'Forced positive self-talk feels fake to your mind right now and triggers inner pushback instead of belief.',
+      supportNote: isTa ? 'முக்கிய பயிற்சியின் போது எதிர்மறை எண்ணங்களை நிறுத்த மட்டும் உதவும்.' : 'Use lightly whenever sudden self-doubt pops up mid-day.',
+      steps: isTa
+        ? [
+            '“எனக்கு இது நடக்காது” என்ற எண்ணம் வந்தவுடன் அதை நிறுத்தி விடுங்கள்.',
+            '“இதை நோக்கி நான் தெளிவாக நகர்கிறேன்; நல்ல வாய்ப்பு எனக்குத் திறக்கிறது” என்று மனதில் அமைதியாகச் சொல்லுங்கள்.',
+            'அந்த வார்த்தையைத் தொடர்ந்து அன்றைய சிறு வேலையை உடனே செய்யுங்கள்.',
+          ]
+        : [
+            'Catch negative inner lines the moment they appear during work or stress.',
+            'Swap them gently for one believable line: “I am steadily opening the right path for this.”',
+            'Immediately follow the calmer thought with one small practical task.',
+          ],
+    },
+    visualization: {
+      name: isTg ? 'Visualization (Mental Movie)' : 'Visualization (Mental Movie)',
+      tamilName: 'மனத்திரை காட்சி முறை',
+      bestTime: isTa ? 'இரவு தூங்கும் முன் (5–8 நிமிடங்கள்)' : 'Quiet 5–8 minutes before sleep or early morning',
+      whyGood: isTa
+        ? 'உங்கள் ஆழ்மனம் வார்த்தைகளைவிட உணர்ச்சியுடன் கூடிய தெளிவான காட்சிகளையே மிக விரைவாக உள்வாங்கும்.'
+        : isTg
+          ? 'Unga subconscious words-a vida vivid emotional mental scenes-a 3x faster-a absorb pannum — calm relief feel pannumbodhu doors fast-a open aagum.'
+          : 'Your subconscious responds far stronger to vivid emotional scenes than dry lists. Playing one realistic 20-second “already done” movie deeply rewires your focus.',
+      whyBad: isTa
+        ? 'காட்சிப்படுத்தும்போது உங்கள் மனம் பதற்றமாக “இது இன்னும் நடக்கவில்லையே” என்று ஒப்பிட்டு ஏமாற்றமடையும்.'
+        : 'Visualizing intensely makes your mind painfully notice what is still missing, triggering impatience instead of calm trust.',
+      supportNote: isTa ? 'வாரம் 2 முறை மட்டும் லேசாகக் கற்பனை செய்தால் போதும்.' : 'Keep it brief (under 2 minutes) only as an occasional boost.',
+      steps: isTa
+        ? [
+            'கண்களை மூடி 3 முறை நிதானமாக மூச்சு விட்டு உடலைத் தளர்த்துங்கள்.',
+            'ஆசை நிறைவேறிய பின் வரும் 20 வினாடி எளிய காட்சியை (புன்னகை / வாழ்த்து / நிம்மதி) மனதில் பாருங்கள்.',
+            'பதற்றமின்றி “நன்றி, இது நன்றாக நடக்கிறது” என்ற உணர்வோடு முடித்துக் கொள்ளுங்கள்.',
+          ]
+        : [
+            'Close your eyes and take three slow breaths until your shoulders drop.',
+            'Replay one ordinary 20-second scene after the goal is achieved — focus on calm relief, not drama.',
+            'End with quiet gratitude and avoid anxiously checking results right after.',
+          ],
+    },
+    scripting: {
+      name: isTg ? 'Scripting (Handwritten Clarity)' : 'Scripting (Handwritten Clarity)',
+      tamilName: 'கையால் தெளிவாக எழுதுதல்',
+      bestTime: isTa ? 'காலை 6:00–8:00 (அமைதியான மேசை)' : 'Quiet morning desk time (7–10 mins)',
+      whyGood: isTa
+        ? 'கையால் காகிதத்தில் எழுதும்போது உங்கள் மூளை குழப்பமின்றி தெளிவான இலக்கையும் நடைமுறைத் திட்டத்தையும் விரைவாக உருவாக்கும்.'
+        : isTg
+          ? 'Hand-writing paper-la clear-a ezhudhumbodhu unga mind sharp-a focus lock panni vague wishes-a real execution-a maathum.'
+          : 'Your mind locks onto goals deeply when your hand writes them on paper. Clear, calm present-tense paragraphs turn scattered desires into steady real-life action.',
+      whyBad: isTa
+        ? 'தினமும் அமர்ந்து பக்கக்கணக்கில் எழுதுவது உங்களுக்கு எரிச்சலையும் சலிப்பையும் ஏற்படுத்தி 4 நாட்களில் விட்டுவிட வைக்கும் — கட்டாயப்படுத்த வேண்டாம்!'
+        : 'Sitting still to write long pages triggers impatience and mechanical boredom for your mind — causing you to quit within days. Stop forcing scripting!',
+      supportNote: isTa ? 'மாதம் ஒருமுறை தெளிவான திட்டத்தைக் குறிப்பெடுக்க மட்டும் பயன்படுத்துங்கள்.' : 'Helpful once a week for clarifying priorities, not every single day.',
+      steps: isTa
+        ? [
+            'தனி நோட்டில் 3–4 எளிய வரிகளில் உங்கள் இலக்கு ஏற்கனவே நிறைவேறியதைப் போலக் கையால் எழுதுங்கள்.',
+            'கீழே “இன்று நான் எடுக்கும் ஒரே நேர்மையான செயல்” என்று ஒரு சிறு அடியை எழுதுங்கள்.',
+            'நோட்டை மூடி வைத்துவிட்டு அந்த ஒரு செயலை அமைதியாக முடித்துவிடுங்கள்.',
+          ]
+        : [
+            'In a dedicated notebook, hand-write 3–4 calm present-tense lines describing your achieved outcome.',
+            'Underneath, write one realistic physical task you will finish today.',
+            'Close the notebook without re-reading obsessively and go complete that task.',
+          ],
+    },
+    gratitude_journaling: {
+      name: isTg ? 'Gratitude Journaling' : 'Gratitude Journaling',
+      tamilName: 'நன்றி குறிப்பு எழுதுதல்',
+      bestTime: isTa ? 'இரவு தூங்கும் முன் (3 நிமிடங்கள்)' : '3 minutes before bed',
+      whyGood: isTa
+        ? 'உங்களிடம் ஏற்கனவே இருக்கும் நல்ல விஷயங்களை நினைவூட்டும்போது மனதில் உள்ள “இல்லை என்ற பற்றாக்குறை” உணர்வு விலகி வாய்ப்புகள் எளிதில் ஈர்க்கப்படும்.'
+        : isTg
+          ? 'Already unga life-la irukka small wins-a acknowledge pannumbodhu scarcity stress poyi calm abundance flow fast-a activate aagum.'
+          : 'Acknowledging real wins already in your life quickly clears scarcity anxiety and opens emotional readiness for bigger opportunities.',
+      whyBad: isTa
+        ? 'சவாலான நேரத்தில் கட்டாயமாக நன்றி எழுதுவது உங்கள் உண்மையான மன அழுத்தத்தை மறைக்கிற மாதிரி தோன்றி சோர்வடையச் செய்யும்.'
+        : 'Forcing gratitude lists while you feel stuck can feel hollow and dismissive of real issues — pair with direct action instead.',
+      supportNote: isTa ? 'மன அழுத்தம் அதிகமாக இருக்கும் இரவுகளில் மட்டும் 3 வரிகள் எழுதுங்கள்.' : 'Great as a gentle Sunday evening reset for emotional balance.',
+      steps: isTa
+        ? [
+            'இன்று நடந்த மிகச் சிறிய 3 நல்ல விஷயங்களை (ஒரு உதவி, ஒரு நிம்மதியான உணவு, ஒரு முன்னேற்றம்) குறிப்பெடுங்கள்.',
+            'ஒவ்வொன்றிற்கும் “இதற்காக நான் உண்மையாக நன்றியுடன் இருக்கிறேன்” என்று மனதார உணருங்கள்.',
+            'நிம்மதியான மனநிலையுடன் அடுத்த நாளைத் தொடங்குங்கள்.',
+          ]
+        : [
+            'Write three specific, ordinary things that went right today (no generic filler).',
+            'Pause for ten seconds to genuinely feel relieved and grateful for each one.',
+            'Let that calm satisfaction lower nighttime stress before sleep.',
+          ],
+    },
+    water_manifestation: {
+      name: isTg ? 'Water Manifestation' : 'Water Manifestation',
+      tamilName: 'நீர் வழி எண்ணப் பதிவு',
+      bestTime: isTa ? 'காலை வெறும் வயிற்றில் / இரவு தூங்கும் முன்' : 'First glass in morning or calm night',
+      whyGood: isTa
+        ? 'நீர் உங்கள் உணர்ச்சிகளையும் அமைதியையும் பிரதிபலிக்கும். அமைதியான மனதுடன் ஒரு எளிய எண்ணத்தை நினைத்துக் குடிப்பது உங்கள் ஆழ்மனத்தைத் தெளிவாகவும் மென்மையாகவும் தயார் செய்யும் (மந்திரம் எதுவும் தேவையில்லை).'
+        : isTg
+          ? 'Calm water + 1 pure heartfelt intention unga sensitive emotional wiring-ku romba smooth-a set aagum (no mantras needed — just quiet clarity).'
+          : 'Your emotional wiring absorbs gentle, quiet rituals effortlessly. Holding one clear, calm intention over a glass of drinking water centers your nervous system before the day begins (zero mantras needed).',
+      whyBad: isTa
+        ? 'நீங்கள் செயல் மற்றும் தெளிவான திட்டத்தை விரும்புபவர் — அமைதியாகத் தண்ணீரைப் பார்த்து நினைப்பது உங்களுக்குப் போதிய நம்பிக்கையைத் தராது.'
+        : 'Your mind trusts visible action and concrete strategy over subtle symbolic rituals — Water Manifestation alone will feel too passive for you.',
+      supportNote: isTa ? 'காலை தொடக்கத்தை அமைதிப்படுத்தும் எளிய பழக்கமாக மட்டும் பயன்படுத்துங்கள்.' : 'Use simply as a calming morning pause alongside your top method.',
+      steps: isTa
+        ? [
+            'காலை சுத்தமான கண்ணாடி டம்ளரில் தண்ணீரை எடுத்து இரண்டு கைகளிலும் அமைதியாகப் பிடித்துக் கொள்ளுங்கள்.',
+            'மந்திரம் எதுவும் இன்றி, “என் வாழ்க்கையில் அமைதியும் இந்த இலக்கும் தெளிவாக நிறைவேறுகிறது” என்ற எளிய எண்ணத்தை 15 வினாடிகள் மனதில் நினைங்கள்.',
+            'அந்தத் தண்ணீரை அவசரமின்றி, முழு கவனத்துடனும் அமைதியுடனும் பருகுங்கள்.',
+          ]
+        : [
+            'Hold a clean glass of drinking water with both hands in a quiet spot for 15 seconds.',
+            'Using plain everyday words (no mantras), hold one calm intention: “I welcome steady progress and peace into my goal today.”',
+            'Sip the water slowly and calmly before checking your phone.',
+          ],
+    },
+    pillow_method: {
+      name: isTg ? 'Pre-Sleep / Pillow Method' : 'Pre-Sleep / Pillow Method',
+      tamilName: 'தூங்கும் முன் தலையணை முறை',
+      bestTime: isTa ? 'விளக்கு அணைத்துப் படுக்கும் 5 நிமிடங்களுக்கு முன்' : '5 minutes before falling asleep',
+      whyGood: isTa
+        ? 'உங்கள் தூக்கத்திற்கு முந்தைய அமைதியான நிலையில் ஆழ்மனம் மிகத் திறந்திருக்கும் — அப்போது வைக்கும் ஒரே தெளிவான எண்ணம் இரவு முழுவதும் உள்ளுக்குள் வேலை செய்யும்.'
+        : isTg
+          ? 'Thoongura munnadi unga subconscious gate wide open-a irukkum — short clear wish note or calm thought vachittu thoongaa overnight sink aagum.'
+          : 'Your subconscious opens widest right before sleep. Dropping one simple written intention beneath your pillow (no repetition tricks) lets your mind absorb it effortlessly overnight.',
+      whyBad: isTa
+        ? 'இரவு தாமதமாகப் பல விஷயங்களை நினைத்துப் பதற்றப்படுவதால், படுக்கையில் இலக்கை நினைப்பது தூக்கத்தையே கெடுக்கும்.'
+        : 'Thinking about big goals in bed keeps your racing mind awake and fuels late-night stress instead of deep sleep.',
+      supportNote: isTa ? 'ரொம்ப சோர்வில்லாத அமைதியான இரவுகளில் மட்டும் முயலுங்கள்.' : 'Try lightly on peaceful weekends when your mind feels rested.',
+      steps: isTa
+        ? [
+            'ஒரு சிறிய காகிதத்தில் உங்கள் ஒரே முக்கிய ஆசையை 1–2 எளிய வரிகளில் எழுதுங்கள்.',
+            'தூங்கும் முன் அதை அமைதியாகப் படித்து, தலையணைக்குக் கீழே வையுங்கள் (திரும்பத் திரும்ப எழுத வேண்டாம்).',
+            'நிம்மதியான மூச்சுடன் கவலையை விட்டுத் தூங்குங்கள்.',
+          ]
+        : [
+            'Write your single primary wish in 1–2 calm everyday lines on a small slip of paper.',
+            'Read it once quietly right before turning off the light and tuck it under your pillow (no repeating numbers).',
+            'Take three slow breaths and let your mind fully rest.',
+          ],
+    },
+    mirror_work: {
+      name: isTg ? 'Mirror Work (Spoken Conviction)' : 'Mirror Work (Spoken Conviction)',
+      tamilName: 'கண்ணாடி முன் உறுதிப் பேச்சு',
+      bestTime: isTa ? 'காலை குளித்து முடித்த பின் தனிமையில் (3 நிமிடங்கள்)' : '3 minutes privately each morning',
+      whyGood: isTa
+        ? 'உங்கள் சொந்தக் குரலில் அமைதியாகவும் நேர்மையாகவும் சொல்லப்படும் வார்த்தைகள் தயக்கத்தை நீக்கி தன்னம்பிக்கையை உடனே உயர்த்தும்.'
+        : isTg
+          ? 'Unga own voice-ku natural weight irukku. Calm-a eye contact vachittu 3 simple lines sonnaa self-doubt instant-a cut aagum.'
+          : 'Hearing calm, grounded declarations in your own voice cuts through hesitation rapidly and builds genuine self-assurance.',
+      whyBad: isTa
+        ? 'கண்ணாடி முன் வாய்விட்டுச் சொல்வது உங்களுக்குச் சங்கடமாகவும் செயற்கையாகவும் தோன்றி உள்ளுக்குள் எதிர்ப்பை உருவாக்கும்.'
+        : 'Looking into a mirror repeating bold lines feels awkward or self-conscious for your wiring and triggers silent doubt.',
+      supportNote: isTa ? 'முக்கிய நேர்காணல் அல்லது சந்திப்புக்கு முன் மட்டும் பயன்படுத்தலாம்.' : 'Reserve only for quick confidence resets before big meetings.',
+      steps: isTa
+        ? [
+            'தனிமையில் கண்ணாடி முன் தோள்களைத் தளர்த்தி அமைதியாக உங்கள் கண்களைப் பாருங்கள்.',
+            '“நான் இதற்குத் தகுதியானவன்; என் முயற்சிக்கு நிச்சயம் பலன் கிடைக்கும்” என 3 முறை நிதானமாகச் சொல்லுங்கள் (சத்தம் வேண்டாம்).',
+            'அன்றைய நாளில் உங்களை நீங்களே குறைவாகப் பேசும் பழக்கத்தைத் தவிர்த்து விடுங்கள்.',
+          ]
+        : [
+            'Stand calmly in private, soften your gaze into your own eyes, and drop your shoulders.',
+            'Speak 2–3 grounded everyday lines aloud three times calmly — no shouting, no mantras.',
+            'Avoid casual self-deprecating jokes about your luck or money for the rest of the day.',
+          ],
+    },
+    vision_board: {
+      name: isTg ? 'Vision Board (Visual Anchor)' : 'Vision Board (Visual Anchor)',
+      tamilName: 'இலக்குப் படப் பலகை',
+      bestTime: isTa ? 'காலை மேசையில் அமரும்போது 1 நிமிடம்' : '1-minute glance at your desk or wallpaper',
+      whyGood: isTa
+        ? 'தெளிவான காட்சி நினைவூட்டல் உங்கள் விருப்பத்தைத் தினமும் கண்முன்னே நிறுத்தி, சிதறும் கவனத்தை ஒரே பாதையில் இழுக்கும்.'
+        : isTg
+          ? 'Clean visual cues (desk card or wallpaper) unga brain reward focus-a sharpen panni distractions-a cut pannum.'
+          : 'Clean, uncluttered visual cues act as a steady reward anchor, reminding your brain daily where your energy belongs.',
+      whyBad: isTa
+        ? 'தினமும் அந்தப் படங்களைப் பார்ப்பது “இன்னும் இது என் கையில் இல்லையே” என்ற ஏக்கத்தையும் பதற்றத்தையும் அதிகரிக்கும்.'
+        : 'Staring at a vision board daily makes you painfully notice what is still missing instead of feeling calm confidence.',
+      supportNote: isTa ? 'குறைந்த 2–3 படங்கள் மட்டும் வைத்துப் போன் வால்பேப்பராகப் பயன்படுத்தலாம்.' : 'Keep it ultra-minimal (2–3 clean photos max) rather than a crowded board.',
+      steps: isTa
+        ? [
+            '20 படங்களுக்குப் பதிலாக உங்களுக்கு உண்மையிலேயே முக்கியமான 3–4 தெளிவான படங்களை மட்டும் தேர்ந்தெடுங்கள்.',
+            'போன் வால்பேப்பராகவோ மேசையிலோ அமைதியாக வையுங்கள்.',
+            'தினமும் காலை 30 வினாடிகள் மட்டும் நிதானமாகப் பார்த்துவிட்டு, அன்றைய வேலையில் இறங்குங்கள்.',
+          ]
+        : [
+            'Pick only 3–4 calm, realistic images that truly represent your priority (avoid clutter).',
+            'Place them quietly as a phone lock-screen or desk card.',
+            'Glance for 30 seconds each morning with calm focus, then go work on one concrete task.',
+          ],
+    },
+    act_as_if: {
+      name: isTg ? 'Act-As-If (Micro-Action)' : 'Act-As-If (Micro-Action)',
+      tamilName: 'செயல் வழி அடையாள மாற்றம்',
+      bestTime: isTa ? 'காலை முதல் வேலைத் தொடக்கத்தில் (10 நிமிடங்கள்)' : 'First 10 minutes of your main work block',
+      whyGood: isTa
+        ? 'வெறும் கற்பனையை உங்கள் மனம் நம்பாது — சிறு நிஜ நடவடிக்கையைச் செய்தவுடன் “நான் தயாராக இருக்கிறேன்” என்று முழு நம்பிக்கையோடு வாய்ப்புகளைத் திறக்கும்.'
+        : isTg
+          ? 'Unga mind empty daydreaming-a nambaadhu — 1 tiny physical move finish pannaa udane “idhu real!” nu fast-a results unlock pannum.'
+          : 'Your mind ignores passive wishing. The instant your daily behavior shifts through one tiny real-world step, your confidence and opportunities accelerate.',
+      whyBad: isTa
+        ? 'ஓய்வின்றித் தொடர்ந்து செயலில் மட்டும் குதித்தால் மனச் சோர்வும் எரிச்சலும் அதிகரிக்கும் — முதலில் மன அமைதி முக்கியம்.'
+        : 'Pushing hard action without inner calm first leads to burnout and frustration — pace yourself gently.',
+      supportNote: isTa ? 'உங்கள் முக்கிய பயிற்சியின் பின் வாரம் 3 நாள் ஒரு சிறு அடி எடுங்கள்.' : 'Add one tiny 10-minute physical move right after your primary daily practice.',
+      steps: isTa
+        ? [
+            '“இதை ஏற்கனவே அடைந்த நபர் இன்று காலை முதலில் என்ன செய்வார்?” எனக் கேளுங்கள்.',
+            '10 நிமிடத்திற்குள் முடியும் ஒரே சிறு நிஜச் செயலை (தொடர்பு / சேமிப்பு / மேசை ஒழுங்கு / விண்ணப்பம்) உடனே முடியுங்கள்.',
+            'அந்த ஒழுக்கத்தைத் தினமும் ஒரே நேரத்தில் தொடருங்கள்.',
+          ]
+        : [
+            'Ask once each morning: “What is the smallest step my future self would do in 10 minutes?”',
+            'Complete that concrete move right away (send the email, save the amount, tidy your workspace, draft the pitch).',
+            'Repeat calmly without waiting to “feel motivated.”',
+          ],
+    },
+    detachment_release: {
+      name: isTg ? 'Detachment / Letting Go' : 'Detachment / Letting Go',
+      tamilName: 'விடுவித்தல் & அமைதியான நம்பிக்கை',
+      bestTime: isTa ? 'ஆசைக்காகப் பதற்றம் எழும் ஒவ்வொரு நேரமும்' : 'Whenever impatience or worry spikes',
+      whyGood: isTa
+        ? 'அதிகமாகத் துரத்துவதும் “எப்போது நடக்கும்?” என்று சோதிப்பதுமே உங்கள் ஆசைகளைத் தடுக்கிறது. தெளிவாகக் கேட்டுவிட்டு முழுமையாக விட்டால் வழிகள் இயல்பாகத் திறக்கும்.'
+        : isTg
+          ? 'Overthinking & desperate chasing dhaan unga #1 block! Clear intention vachittu calm-a let go pannumbodhu unexpected openings varum.'
+          : 'Because your mind runs deep and easily clings to timelines, anxious chasing is actually what stalls your progress. Setting the wish clearly and releasing control clears that block fast.',
+      whyBad: isTa
+        ? 'முற்றிலும் விட்டுவிடுவது உங்களுக்குச் சோம்பலாகவோ முயற்சியை நிறுத்துவதாகவோ மாறிவிடும் — கவனம் & தொடர்ச்சி தேவை.'
+        : 'Letting go too passively can make you lose momentum — you thrive best with steady, engaged follow-through.',
+      supportNote: isTa ? 'முயற்சி முடிந்த பின் முடிவுகளுக்காகக் காத்திருக்கும்போது மட்டும் பயன்படுத்துங்கள்.' : 'Use after completing your daily effort so you don’t obsess over outcomes.',
+      steps: isTa
+        ? [
+            'உங்கள் ஆசையையும் அதற்கான இன்றைய நேர்மையான முயற்சியையும் தெளிவாக முடித்து விடுங்கள்.',
+            'அதன்பின் “எப்போது கிடைக்கும்?” எனத் தொடர்ந்து ஆராய்வதை நிறுத்துங்கள்.',
+            '“சரியான வழியும் நேரமும் திறக்கும்” என நம்பி, உங்கள் அன்றாட வாழ்க்கையை நிம்மதியாக வாழுங்கள்.',
+          ]
+        : [
+            'Finish your clear intention and your one realistic step for the day.',
+            'Consciously stop checking for updates, “signs,” or worrying about timelines.',
+            'Redirect your full attention to living today calmly and trusting steady timing.',
+          ],
+    },
+    walking_intention: {
+      name: isTg ? 'Movement / Walking Intention' : 'Movement / Walking Intention',
+      tamilName: 'நடைப்பயிற்சி எண்ண முறை',
+      bestTime: isTa ? 'காலை அல்லது மாலை 10–15 நிமிட நடை' : '10–15 minute brisk outdoor walk',
+      whyGood: isTa
+        ? 'ஒரே இடத்தில் அமர்ந்தால் உங்கள் மனம் அலைபாயும். ஆனால் நடந்துகொண்டே தெளிவாகச் சிந்திக்கும்போது தேக்கம் விலகிப் புதிய யோசனைகளும் உறுதியும் வேகமாக வரும்.'
+        : isTg
+          ? 'Oru idathula sit panna unga mind distracted aagum — light walking-la goal-a focus pannaa clarity & drive 2x boost aagum!'
+          : 'Sitting completely still makes restless mental energy scatter. Focusing calmly on one goal while taking a brisk walk channels your momentum straight into clarity.',
+      whyBad: isTa
+        ? 'உடல் இயங்கும்போது உங்கள் மனம் சிதறி ஆழமான அமைதியைப் பெறாது — நீங்கள் அமைதியாக அமர்ந்தே ஆழமாகச் சிந்திக்க வேண்டும்.'
+        : 'Walking divides your focus when you actually need quiet stillness to absorb intentions deeply.',
+      supportNote: isTa ? 'மனம் பாரமாக இருக்கும் மாலை நேரங்களில் 10 நிமிடம் நடந்து தெளிவு பெறுங்கள்.' : 'Great as a quick evening energy reset whenever you feel stuck at a desk.',
+      steps: isTa
+        ? [
+            'போனில் பாடல்/வீடியோ எதுவும் கேட்காமல் 10–15 நிமிடங்கள் திறந்தவெளியில் நடக்கத் தொடங்குங்கள்.',
+            'முதல் 5 நிமிடங்களில் உங்கள் இலக்கு ஏற்கனவே நகர்ந்துகொண்டிருப்பதை அமைதியாக உணருங்கள்.',
+            'நடை முடிந்தவுடன் வந்த முதல் நல்ல யோசனையை உடனே குறித்து வையுங்கள்.',
+          ]
+        : [
+            'Take a 10–15 minute walk with zero music, podcasts, or phone scrolling.',
+            'Hold one calm, grounded thought of your goal moving forward with each steady step.',
+            'Jot down the first practical idea that surfaces once you finish walking.',
+          ],
+    },
+    brahma_muhurtham_quiet: {
+      name: isTg ? 'Brahma Muhurtham Quiet Intention' : 'Brahma Muhurtham Quiet Intention',
+      tamilName: 'பிரம்ம முகூர்த்த அமைதி (3–5 AM)',
+      bestTime: isTa ? 'அதிகாலை 3:00 – 5:00 மணி (5 நிமிடங்கள்)' : '3:00 AM – 5:00 AM (5–7 quiet minutes)',
+      whyGood: isTa
+        ? 'உலகமே அமைதியாக இருக்கும் அதிகாலை 3–5 மணியில் உங்கள் மனத்தின் ஆழமான தெளிவும் ஆன்மீக இணக்கமும் உச்சத்தில் இருக்கும் — 5 நிமிட அமைதி முழு நாளையும் வழிநடத்தும்.'
+        : isTg
+          ? '3:00 – 5:00 AM silence-la unga intuition & calm clarity peak-la irukkum — simple heartfelt intention full day-ai steady-a steer pannum (no mantras needed).'
+          : 'Your inner clarity aligns unusually strongly with early-morning stillness. Five quiet minutes between 3:00 AM and 5:00 AM with one sincere everyday intention steadies your entire day.',
+      whyBad: isTa
+        ? 'தூக்கம் கெட்டு அதிகாலையில் வலுக்கட்டாயமாக எழுந்தால் உங்கள் ஆற்றல் குறைந்து பகலில் எரிச்சலே அதிகரிக்கும் — உங்கள் இயல்பான நேரத்திலேயே செய்யுங்கள்.'
+        : 'Forcing broken sleep before dawn drains your daytime focus right now — pick a peaceful waking hour instead.',
+      supportNote: isTa ? 'விழிப்பு வரும் நாட்களில் மட்டும் 3 நிமிடங்கள் அமைதியாகப் பிரார்த்தனை செய்யுங்கள்.' : 'Enjoy gently on days you wake naturally before sunrise.',
+      steps: isTa
+        ? [
+            'அதிகாலை 3:00–5:00 மணியில் போனைப் பார்க்காமல் அமைதியாக அமர்ந்து 5 மெதுவான மூச்சுகள் எடுங்கள்.',
+            'மந்திரம் எதுவும் இன்றி, உங்கள் ஒரே ஆசையை அமைதியான மனதுடன் உங்கள் இறைவனிடம் சமர்ப்பியுங்கள்.',
+            '“சரியான வழியும் நேரமும் எனக்குத் திறக்கும்” என்ற நம்பிக்கையுடன் அன்றைய பணிகளைத் தொடங்குங்கள்.',
+          ]
+        : [
+            'Sit quietly during 3:00 AM – 5:00 AM before touching your phone and take five calm breaths.',
+            'Using plain heartfelt words (no mantras or slokas), place your single priority calmly in prayer.',
+            'Release urgency and enter your day grounded and focused.',
+          ],
+    },
+    // Unused legacy aliases mapped cleanly to avoid TS missing-key errors
+    night_visualization: { name: '', tamilName: '', bestTime: '', whyGood: '', whyBad: '', supportNote: '', steps: [] },
+    clarity_scripting: { name: '', tamilName: '', bestTime: '', whyGood: '', whyBad: '', supportNote: '', steps: [] },
+    spoken_conviction: { name: '', tamilName: '', bestTime: '', whyGood: '', whyBad: '', supportNote: '', steps: [] },
+    action_anchoring: { name: '', tamilName: '', bestTime: '', whyGood: '', whyBad: '', supportNote: '', steps: [] },
+    brahma_muhurtham_release: { name: '', tamilName: '', bestTime: '', whyGood: '', whyBad: '', supportNote: '', steps: [] },
+  };
+
+  const matrix: ManifestationMatrixItem[] = normalized.map((item, idx) => {
+    const rank = idx + 1;
+    const tier: ManifestationTier =
+      rank <= 3 ? 'set_aagum' : rank >= 9 ? 'set_aagadhu' : 'support';
+    const c = copyMap[item.id];
+    const badge =
+      tier === 'set_aagum'
+        ? isTa
+          ? 'உங்களுக்கு சிறப்பாக செட் ஆகும்'
+          : isTg
+            ? 'WORKS BEST FOR YOU'
+            : 'WORKS BEST FOR YOU'
+        : tier === 'set_aagadhu'
+          ? isTa
+            ? 'செட் ஆகாது — தவிர்க்கவும்'
+            : isTg
+              ? 'WILL NOT WORK FOR YOU'
+              : 'WILL NOT WORK FOR YOU'
+          : isTa
+            ? 'துணைப் பயிற்சி மட்டும்'
+            : 'SUPPORT ONLY';
+
+    return {
+      id: item.id,
+      name: c.name,
+      tamilName: c.tamilName,
+      score: item.score,
+      rank,
+      tier,
+      badge,
+      whyForYou: tier === 'set_aagadhu' ? c.whyBad : c.whyGood,
+      supportNote: c.supportNote,
+      steps: c.steps,
+      bestTime: c.bestTime,
+      debugFactors: item.debugFactors,
+    };
+  });
+
+  const identityActionScore = clamp(h1 * 0.28 + h9 * 0.3 + h10 * 0.42, 20, 98);
+  const moonAndTwelfthScore = clamp(moonP * 0.56 + h12 * 0.44, 20, 98);
+  const thirdHouseMercuryScore = clamp(h3 * 0.48 + mercP * 0.52, 20, 98);
+
+  return {
+    matrix,
+    elements,
+    scores: {
+      h1,
+      h2,
+      h3,
+      h4,
+      h5,
+      h8,
+      h9,
+      h10,
+      h11,
+      h12,
+      moonP,
+      mercP,
+      venusP,
+      jupP,
+      sunP,
+      marsP,
+      satP,
+      ketuP,
+      overthinkingRisk,
+      currentTimingScore,
+      identityActionScore,
+      moonAndTwelfthScore,
+      thirdHouseMercuryScore,
+    },
+  };
+}
+
 const manifestationCache = new Map<string, ManifestationProfile>();
 const MANIFEST_CACHE_MAX = 40;
 
 /**
- * Pure deterministic Manifestation & Subconscious Wiring Engine.
- * Evaluates 11th, 5th, Moon/12th, 2nd, 3rd/Mercury, 1st/9th/10th, D9, and live Dasa/Gochara
- * silently behind the scenes — zero astrology jargon exposed in user-facing fields.
+ * Complete Manifestation Studio Profile Builder with deterministic 12-technique ranking.
+ * Zero astrology jargon exposed in user-facing copy.
  */
 export function buildManifestationProfile(
   chart: JathagamChart,
@@ -120,10 +866,101 @@ export function buildManifestationProfile(
     chart.currentDasa.bhukti.lord,
     chart.currentDasa.antara.lord,
     language,
+    'v4_12tech',
   ].join('|');
 
   const cached = manifestationCache.get(cacheKey);
   if (cached) return cached;
+
+  const isTa = language === 'ta';
+  const isTg = language === 'tanglish';
+
+  const { matrix, elements, scores } = scoreAllManifestationTechniques(chart, language);
+  const setAagumTop3 = matrix.filter((m) => m.tier === 'set_aagum');
+  const supportMiddle = matrix.filter((m) => m.tier === 'support');
+  const setAagadhuAvoid = matrix.filter((m) => m.tier === 'set_aagadhu');
+
+  const top1 = setAagumTop3[0];
+  const top2 = setAagumTop3[1];
+  const worst1 = setAagadhuAvoid[setAagadhuAvoid.length - 1];
+
+  const goldenMonths = computeUpcomingGoldenMonths(chart, language);
+  const singleRemedy = getPublicSingleRemedy(chart, language);
+  const d9Lagna = RASIS[chart.vargas.D9.lagnaRasiIndex]?.name.split(' ')[0] || '—';
+
+  const phaseMode: ManifestationProfile['phaseMode'] =
+    scores.currentTimingScore >= 68
+      ? 'fast_track'
+      : scores.currentTimingScore >= 49
+        ? 'steady'
+        : 'foundation';
+
+  const phaseLabel =
+    phaseMode === 'fast_track'
+      ? isTa
+        ? 'வேகமான முன்னேற்றக் காலம் (Fast-Track)'
+        : isTg
+          ? 'Fast-Track Window'
+          : 'Fast-Track Window'
+      : phaseMode === 'steady'
+        ? isTa
+          ? 'சீரான வளர்ச்சிக் காலம் (Steady Phase)'
+          : isTg
+            ? 'Steady Step-by-Step'
+            : 'Steady Step-by-Step'
+        : isTa
+          ? 'அடித்தளம் அமைக்கும் காலம் (Foundation)'
+          : isTg
+            ? 'Foundation Phase'
+            : 'Foundation Phase';
+
+  const phaseSummary =
+    phaseMode === 'fast_track'
+      ? isTa
+        ? `இப்போது உங்கள் முயற்சிகளுக்கு நல்ல வேகம் கிடைக்கும் நேரம். ${goldenMonths.slice(0, 2).join(' – ')} மாதங்களில் தெளிவான முடிவுகள் தெரியும்.`
+        : isTg
+          ? `Ippo unga efforts-ku strong momentum irukku. ${goldenMonths.slice(0, 2).join(' – ')} kulla visible breakthroughs start aagum.`
+          : `Momentum is backing focused consistency right now. Clear breakthroughs open around ${goldenMonths.slice(0, 2).join(' – ')}.`
+      : phaseMode === 'steady'
+        ? isTa
+          ? `சீரான தினசரிப் பயிற்சிக்குப் பலன் நிச்சயம் கிடைக்கும். ${goldenMonths[0]} வாக்கில் நல்ல மாற்றம் தெரியும்.`
+          : isTg
+            ? `Consistent daily practice wins here — ${goldenMonths[0]} pakkam clear lift varum.`
+            : `Skip overnight shortcuts — steady daily repetition compounds strongly, opening sharper results around ${goldenMonths[0]}.`
+        : isTa
+          ? `பொறுமையுடன் அடித்தளம் போடும் காலம். ${goldenMonths[0]} முதல் தடைகள் விலகி வேகமான பலன் தெரியும்.`
+          : isTg
+            ? `Ippo quiet foundation build panra phase. ${goldenMonths[0]} lerndhu obstacles clear aagi momentum varum.`
+            : `This is a quiet foundation stretch, not a dead end. Protect consistency now — sharper momentum opens around ${goldenMonths[0]}.`;
+
+  const masterFormulaHeadline = isTa
+    ? `${top1.tamilName} + ${top2.tamilName}`
+    : `${top1.name} + ${top2.name}`;
+
+  const masterFormulaSub = isTa
+    ? `உங்கள் மன அமைப்பிற்கு "${worst1.tamilName}" போன்ற முறைகளை விட இந்த இரட்டைக் கூட்டணி 3 மடங்கு வேகமாக வேலை செய்யும்.`
+    : isTg
+      ? `Unga mind-ku "${worst1.name}" madhiri forces methods vida "${top1.name} + ${top2.name}" 3x faster-a work aagum.`
+      : `For your exact wiring, pairing ${top1.name} with ${top2.name} delivers far faster traction than forcing ${worst1.name}.`;
+
+  const hiddenMainBlock =
+    scores.overthinkingRisk >= 70
+      ? isTa
+        ? 'அடிக்கடி “எப்போது நடக்கும்?” எனச் சோதிப்பதும், அதிகமாகச் சிந்தித்துப் பதற்றப்படுவதும் உங்கள் ஆசையைத் தடுக்கும் #1 பழக்கம்.'
+        : isTg
+          ? 'Results-a daily anxious-a check panradhum overthinking chase panradhum dhaan unga #1 hidden manifestation block.'
+          : 'Anxiously checking “when will it happen?” and overthinking outcomes is your #1 hidden block — desperate chasing slows your results.'
+      : scores.identityActionScore < 54
+        ? isTa
+          ? 'சிறு நிஜ நடவடிக்கைகளைத் தள்ளிப்போட்டு 3 நாட்களுக்குப் பின் ஆர்வத்தை விடுவது உங்கள் #1 தடை.'
+          : isTg
+            ? '3 days-ku appuram consistency drop panradhum tiny real-world action postpone panradhum dhaan unga #1 block.'
+            : 'Dropping consistency after day three or waiting passively without pairing a small physical action is your #1 hidden block.'
+        : isTa
+          ? 'பல ஆசைகளை ஒரே நேரத்தில் கலப்பதும், திட்டத்தை முன்கூட்டியே நம்பிக்கை இல்லாதவர்களிடம் பகிர்வதும் உங்கள் #1 தடை.'
+          : isTg
+            ? 'Ore time-la 5 wishes mix panradhum skeptical friends kitta early-a reveal panradhum dhaan unga #1 hidden block.'
+            : 'Splitting attention across too many wishes at once and sharing plans early with skeptical people is your #1 hidden block.';
 
   const h11 = getHouse(chart, 11);
   const h5 = getHouse(chart, 5);
@@ -132,487 +969,32 @@ export function buildManifestationProfile(
   const h3 = getHouse(chart, 3);
   const moon = getPlanet(chart, 'Moon');
   const mercury = getPlanet(chart, 'Mercury');
-  const saturn = getPlanet(chart, 'Saturn');
-  const rahu = getPlanet(chart, 'Rahu');
-  const ketu = getPlanet(chart, 'Ketu');
-
-  // 1. Internal scores
-  const eleventhHouseScore = scoreHouseWiring(chart, 11);
-  const fifthHouseScore = scoreHouseWiring(chart, 5);
-
-  const h12Score = scoreHouseWiring(chart, 12);
-  const moonStrength = clamp(50 + DIGNITY_PTS[moon.dignity] * 0.7 + (getShadbala(chart, 'Moon') - 50) * 0.55, 20, 96);
-  const waterBonus = [3, 7, 11].includes(moon.rasiIndex) ? 11 : 0;
-  const moonAndTwelfthScore = clamp(moonStrength * 0.58 + h12Score * 0.42 + waterBonus, 20, 98);
-
-  const overthinkingRiskScore = clamp(
-    42 +
-      ([6, 8, 12].includes(moon.house) ? 18 : 0) +
-      (moon.house === rahu.house || moon.house === saturn.house || moon.house === ketu.house ? 19 : 0) +
-      (h12.occupants.includes('Rahu') || h12.occupants.includes('Saturn') || h12.occupants.includes('Moon') ? 10 : 0) +
-      (moon.dignity === 'Debilitated' || moon.dignity === 'Enemy' ? 12 : 0) -
-      (moon.house === getPlanet(chart, 'Jupiter').house || getHouse(chart, moon.house).aspectedBy.includes('Jupiter') ? 12 : 0),
-    18,
-    96
-  );
-
-  const secondHouseSpeechScore = clamp(
-    scoreHouseWiring(chart, 2) + (getHouse(chart, 2).occupants.includes('Jupiter') || getHouse(chart, 2).occupants.includes('Sun') ? 9 : 0),
-    20,
-    98
-  );
-
-  const h3Score = scoreHouseWiring(chart, 3);
-  const mercStrength = clamp(50 + DIGNITY_PTS[mercury.dignity] * 0.75 + (getShadbala(chart, 'Mercury') - 50) * 0.55, 20, 98);
-  const thirdHouseMercuryScore = clamp(h3Score * 0.48 + mercStrength * 0.52, 20, 98);
-
-  const h1Score = scoreHouseWiring(chart, 1);
-  const h9Score = scoreHouseWiring(chart, 9);
-  const h10Score = scoreHouseWiring(chart, 10);
-  const identityActionScore = clamp(h1Score * 0.28 + h9Score * 0.30 + h10Score * 0.42, 20, 98);
-
-  // Active Dasa-Bhukti & Gochara momentum
-  const mahaShad = getShadbala(chart, chart.currentDasa.maha.lord);
-  const bhuktiShad = getShadbala(chart, chart.currentDasa.bhukti.lord);
-  const favTransits = chart.gochara.filter((t) => t.status === 'Favorable').length;
-  const hardTransits = chart.gochara.filter((t) => t.status === 'Challenging').length;
   const mahaP = getPlanet(chart, chart.currentDasa.maha.lord);
   const bhuktiP = getPlanet(chart, chart.currentDasa.bhukti.lord);
-
-  const currentTimingScore = clamp(
-    48 +
-      (mahaShad - 50) * 0.32 +
-      (bhuktiShad - 50) * 0.38 +
-      DIGNITY_PTS[bhuktiP.dignity] * 0.45 +
-      ([1, 2, 5, 9, 10, 11].includes(bhuktiP.house) ? 8 : [6, 8, 12].includes(bhuktiP.house) ? -11 : 0) +
-      (favTransits - hardTransits) * 4,
-    18,
-    96
-  );
-
-  // 2. Deterministic selection of Primary #1 Technique
-  const candidates: { id: ManifestationTechniqueId; score: number }[] = [
-    { id: 'night_visualization', score: moonAndTwelfthScore + (overthinkingRiskScore < 72 ? 6 : -6) },
-    { id: 'clarity_scripting', score: thirdHouseMercuryScore + (fifthHouseScore >= 62 ? 5 : 0) },
-    { id: 'spoken_conviction', score: secondHouseSpeechScore + (h1Score >= 62 ? 4 : 0) },
-    { id: 'action_anchoring', score: identityActionScore + (eleventhHouseScore >= 64 ? 4 : 0) },
-    {
-      id: 'brahma_muhurtham_release',
-      score: overthinkingRiskScore * 0.72 + h9Score * 0.36 + (currentTimingScore < 52 ? 10 : 0),
-    },
-  ];
-  candidates.sort((a, b) => b.score - a.score);
-  const primaryId = candidates[0].id;
-
-  const phaseMode: ManifestationProfile['phaseMode'] =
-    currentTimingScore >= 68 ? 'fast_track' : currentTimingScore >= 49 ? 'steady' : 'foundation';
-
-  const goldenMonths = computeUpcomingGoldenMonths(chart, language);
-  const singleRemedy = getPublicSingleRemedy(chart, language);
-  const d9Lagna = RASIS[chart.vargas.D9.lagnaRasiIndex]?.name.split(' ')[0] || '—';
-
-  const isTa = language === 'ta';
-  const isTg = language === 'tanglish';
-
-  const techniqueCopy: Record<
-    ManifestationTechniqueId,
-    {
-      title: string;
-      why: string;
-      duration: string;
-      bestTime: string;
-      doSteps: string[];
-      stopList: string[];
-      waste: { title: string; whyItBackfires: string }[];
-    }
-  > = {
-    night_visualization: {
-      title: isTa
-        ? 'தூங்கும் முன் மனத்திரை காட்சி முறை (Night Mental Movie)'
-        : isTg
-          ? 'Night Pre-Sleep Mental Movie (Visualization)'
-          : 'Pre-Sleep Mental Movie (Night Visualization)',
-      why: isTa
-        ? 'உங்கள் ஆழ்மனம் தூங்குவதற்கு 10 நிமிடங்கள் முன்பு மிகத் தெளிவாகவும் உணர்ச்சிபூர்வமாகவும் செய்திகளை உள்வாங்குகிறது. வார்த்தைகளைவிட உண்மையான காட்சி மற்றும் உணர்ச்சி உங்கள் இலக்கை வேகமாக உள்ளே பதிவு செய்கிறது.'
-        : isTg
-          ? 'Unga subconscious mind thoongurathuku 10 mins munnadi romba sharp-a emotional scenes-a absorb pannum. Dry words-a vida vivid mental scenes unga goal-a fast-a lock pannum.'
-          : 'Your subconscious mind is unusually receptive in the quiet 10 minutes right before sleep. Vivid emotional scenes sink far deeper for you than repetitive words or rigid checklists.',
-      duration: isTa ? '5–8 நிமிடங்கள்' : '5–8 mins',
-      bestTime: isTa
-        ? 'இரவு தூங்குவதற்கு முன் (விளக்கு அணைத்த அமைதி)'
-        : isTg
-          ? 'Night right before sleep (quiet dark room)'
-          : 'Night right before falling asleep',
-      doSteps: isTa
-        ? [
-            'தூங்கும் 10 நிமிடங்கள் முன் போனை ஒதுக்கி வைத்துவிட்டு கண்களை மூடி ஆழமாக 3 முறை மூச்சு விடுங்கள்.',
-            'உங்கள் ஆசை ஏற்கனவே நடந்த பின் வரும் ஒரு 20 வினாடி உண்மையான காட்சியை மட்டும் (யாராவது வாழ்த்துவது / வங்கிச் செய்தி / நிம்மதியான புன்னகை) மனதில் ஓட்டுங்கள்.',
-            'அந்த நிம்மதி மற்றும் நன்றி உணர்வுடன் அமைதியாகத் தூங்கிவிடுங்கள் — அடுத்த நாள் அதைப் பற்றி பதற்றமாக ஆராய வேண்டாம்.',
-          ]
-        : isTg
-          ? [
-              'Sleep-ku 10 mins munnadi phone-a side-la vachittu 3 slow calm breaths edunga.',
-              'Wish already nadandhutta appuram varra oru short 20-second real scene-a feel panni paarunga (relief, smile, calm pride).',
-              'Andha peace feeling-odave thoongidunga — next day desperate-a check pannaadheenga.',
-            ]
-          : [
-              'Put your phone away 10 minutes before bed and take three slow, relaxing breaths.',
-              'Replay one short 20-second everyday scene showing your wish already done — focus on the calm relief, not strain.',
-              'Fall asleep holding that quiet gratitude and leave the outcome alone the next morning.',
-            ],
-      stopList: isTa
-        ? [
-            'ஒரே நாளில் அடிக்கடி “எப்போது நடக்கும்?” என்று பதற்றமாகச் சோதித்துக்கொள்வதை நிறுத்துங்கள்.',
-            'பலவிதமான ஆசைகளை ஒரே நேரத்தில் குழப்பிக்கொள்ள வேண்டாம் — ஒரு நேரத்தில் ஒரே முக்கிய இலக்கு போதும்.',
-            'நம்பிக்கை இல்லாத நபர்களிடம் உங்கள் திட்டத்தை முன்கூட்டியே விரிவாகப் பகிர வேண்டாம்.',
-          ]
-        : isTg
-          ? [
-              'Daily “eppo nadakkum?”-nu anxious-a results check panradha stop pannunga.',
-              'Ore time-la 6 wishes mix pannaadheenga — pick 1 primary target at a time.',
-              'Negative / skeptical friends kitta unga goal-a early-a reveal pannaadheenga.',
-            ]
-          : [
-              'Stop anxiously checking for signs or asking “when will it happen?” every few hours.',
-              'Stop splitting focus across five competing wishes at once — lock onto one clear scene.',
-              'Stop telling skeptical friends or relatives your plans before momentum is visible.',
-            ],
-      waste: [
-        {
-          title: isTa ? 'கட்டாயமாக ஒரே வரியைத் திரும்பத் திரும்ப எழுதுதல்' : 'Forced Repetitive Copying',
-          whyItBackfires: isTa
-            ? 'இயந்திரத்தனமாக எழுதுவது உங்கள் கற்பனையை சலிப்படையச் செய்து, “இன்னும் கிடைக்கவில்லை” என்ற உணர்வைத் தூண்டும்.'
-            : 'Mechanical copying drains your natural feeling and subtly reinforces the sense that the wish is still missing.',
-        },
-        {
-          title: isTa ? 'கண்ணாடி முன் சத்தமாக வற்புறுத்திச் சொல்வது' : 'Loud Forced Affirmations',
-          whyItBackfires: isTa
-            ? 'உள்மனம் நம்பாத பெரிய வாக்கியங்களைச் சத்தமாகச் சொல்வது உங்களுக்குள்ளேயே எதிர்ப்பை உருவாக்கும்.'
-            : 'Shouting statements your nervous system does not yet believe creates inner resistance instead of calm trust.',
-        },
-      ],
-    },
-    clarity_scripting: {
-      title: isTa
-        ? 'நிகழ்காலத் தெளிவு எழுத்து முறை (Clarity Scripting)'
-        : isTg
-          ? 'Present-Tense Clarity Scripting (Handwritten)'
-          : 'Present-Tense Clarity Scripting (Handwritten)',
-      why: isTa
-        ? 'உங்கள் மூளை கையால் எழுதும் வார்த்தைகளையே மிகத் தெளிவாக நம்புகிறது. தெளிவற்ற ஆசைகளைவிட காகிதத்தில் தெளிவாக வடிக்கப்பட்ட திட்டத்தை உங்கள் மனம் மிக வேகமாக நடைமுறைப்படுத்தும்.'
-        : isTg
-          ? 'Unga brain kaiyala ezhudhara clear words-a romba fast-a plan-a maathum. Random daydreaming-a vida calm handwritten clarity unga execution-a double pannum.'
-          : 'Your mind locks onto clarity when your hand writes it on paper. Putting an outcome into calm, concrete present-tense sentences turns vague wishes into practical daily focus.',
-      duration: isTa ? '7–10 நிமிடங்கள்' : '7–10 mins',
-      bestTime: isTa
-        ? 'காலை 6:00–8:00 அல்லது இரவு அமைதியான நேரம்'
-        : isTg
-          ? 'Morning quiet desk time or calm evening'
-          : 'Quiet morning hour before checking messages',
-      doSteps: isTa
-        ? [
-            'தனி நோட்டுப் புத்தகத்தில் உங்கள் இலக்கை ஏற்கனவே அடைந்த மாதிரி 3–4 எளிய வரிகளைக் கையால் எழுதுங்கள்.',
-            'கீழே “இன்று நான் எடுக்கும் ஒரே நேர்மையான செயல்” என்று ஒரு சிறிய நடைமுறை அடியை எழுதுங்கள்.',
-            'நோட்டை மூடி வைத்துவிட்டு, நாள் முழுவதும் அந்த ஒரு செயலை அமைதியாக முடித்து விடுங்கள்.',
-          ]
-        : isTg
-          ? [
-              'Oru dedicated notebook-la goal already nadandhaa eppadi irukkumo adha 3–4 simple lines-la hand-write pannunga.',
-              'Keezha “Innaiku naan edukkura 1 concrete step” nu oru tiny real action ezhudhunga.',
-              'Notebook-a close pannittu, worry illaama andha 1 action-a finish pannunga.',
-            ]
-          : [
-              'In a dedicated notebook, write 3–4 calm, plain sentences as if your outcome is already part of normal daily life.',
-              'Right beneath it, write one realistic physical step you will complete today.',
-              'Close the notebook without re-reading it obsessively, and go execute that single step.',
-            ],
-      stopList: isTa
-        ? [
-            'போன் நோட்ஸில் தட்டச்சு செய்வது போதாது — காகிதத்தில் எழுதுவதை அலட்சியப்படுத்த வேண்டாம்.',
-            'ஒரே நாளில் பக்கம் பக்கமாக நீண்ட ஆசைப் பட்டியலை எழுதி மனதைச் சோர்வடையச் செய்யாதீர்கள்.',
-            'எழுதிய பின் எந்த நடவடிக்கையும் எடுக்காமல் காத்திருக்க வேண்டாம்.',
-          ]
-        : isTg
-          ? [
-              'Phone notes-la type pannitu skip pannaadheenga — hand-writing brings real clarity.',
-              'Long dramatic essays ezhudhi energy drain pannaadheenga — keep it 4 lines max.',
-              'Paper-la ezhudhittu action edukkaama wait pannaadheenga.',
-            ]
-          : [
-              'Do not replace handwriting with quick phone notes — your brain focuses deeper on paper.',
-              'Avoid writing long dramatic wish lists that overwhelm you before the day starts.',
-              'Never write your goal without pairing it to one real-world step the same day.',
-            ],
-      waste: [
-        {
-          title: isTa ? 'செயலின்றி வெறும் பகற்கனவு காணுதல்' : 'Passive Daydreaming Without Structure',
-          whyItBackfires: isTa
-            ? 'தெளிவான காகிதத் திட்டம் இல்லாத கற்பனைகள் உங்கள் நேரத்தை வீணடித்து குழப்பத்தையே வளர்க்கும்.'
-            : 'Vague daydreaming scatters your sharp mental wiring and creates frustration without visible progress.',
-        },
-        {
-          title: isTa ? 'பிறர் பாராட்ட எதிர்பார்த்து இலக்கைச் சொல்லுதல்' : 'Over-Talking Plans Before Starting',
-          whyItBackfires: isTa
-            ? 'பேசும்போதே உங்களுக்கு “செய்து முடித்த” திருப்தி கிடைத்துவிடுவதால், நிஜ உழைப்பு குறைந்துவிடும்.'
-            : 'Talking about a goal too early tricks your mind into feeling satisfied before the work is done.',
-        },
-      ],
-    },
-    spoken_conviction: {
-      title: isTa
-        ? 'உறுதியான குரல் & கண்ணாடிப் பிரகடனம் (Spoken Conviction)'
-        : isTg
-          ? 'Spoken Conviction & Mirror Declaration'
-          : 'Spoken Conviction & Mirror Declaration',
-      why: isTa
-        ? 'உங்கள் குரலுக்கும் வார்த்தைக்கும் இயற்கையான ஆற்றல் உண்டு. மனதில் உள்ள தயக்கத்தைத் தெளிவாக, அமைதியாக வாய்விட்டுச் சொல்லும்போது உங்கள் தன்னம்பிக்கையும் முடிவெடுக்கும் சக்தியும் நேரடியாக உயரும்.'
-        : isTg
-          ? 'Unga vaarthai & voice-ku natural authority power irukku. Calm-a, grounded-a vaaivittu sollumbodhu self-doubt cut aagi real confidence instantly boost aagum.'
-          : 'Your spoken word carries unusual weight over your own nervous system. Hearing calm, grounded, everyday declarations in your own voice cuts doubt far faster than silent wishing.',
-      duration: isTa ? '3–5 நிமிடங்கள்' : '3–5 mins',
-      bestTime: isTa
-        ? 'காலை குளித்து முடித்த பின் தனிமையில்'
-        : isTg
-          ? 'Morning right after freshening up (private room)'
-          : 'Morning in private right after freshening up',
-      doSteps: isTa
-        ? [
-            'கண்ணாடி முன் நேராக நின்று தோள்களைத் தளர்த்தி மெதுவாக 2 முறை மூச்சு விடுங்கள்.',
-            'உங்கள் தனிப்பட்ட இலக்கை மிக இயல்பான தமிழ்/ஆங்கிலத்தில் (மந்திரம் அல்ல) 3 முறை அமைதியாகச் சொல்லுங்கள்.',
-            'சொன்ன உடனே உங்களைப் பற்றிய ஒரு எதிர்மறை வாக்கியத்தையாவது அன்று முழுவதும் தவிர்த்து விடுங்கள்.',
-          ]
-        : isTg
-          ? [
-              'Mirror munnadi calm-a ninnu shoulders relax panni 2 deep breaths edunga.',
-              'Unga custom everyday sentence-a (no mantra!) 3 times steady calm voice-la sollunga.',
-              'Adhu appuram full day self-doubt / negative jokes about yourself cut pannunga.',
-            ]
-          : [
-              'Stand calmly in front of a mirror, drop your shoulders, and take two steady breaths.',
-              'Speak your grounded 3-line present-tense statement aloud three times in a calm, matter-of-fact voice (no shouting, no mantras).',
-              'Catch yourself whenever you joke negatively about your own luck or money during the day.',
-            ],
-      stopList: isTa
-        ? [
-            '“எனக்கு எப்போதும் இப்படித்தான் நடக்கும்” என்ற எதிர்மறைப் பேச்சை முழுவதுமாக நிறுத்துங்கள்.',
-            'பெரிய கற்பனைப் பொய்களைச் சொல்ல வேண்டாம் — உள்மனம் நம்பக்கூடிய எளிய வரிகளையே பேசுங்கள்.',
-            'மற்றவர்களிடம் புகார் சொல்லி நேரத்தையும் வார்த்தை ஆற்றலையும் வீணடிக்காதீர்கள்.',
-          ]
-        : isTg
-          ? [
-              '“Enakku eppovum ipdi dhaan nadakkum” nu self-sabotage dialogue stop pannunga.',
-              'Fake overly huge claims sollaadheenga — believable grounded lines mattum use pannunga.',
-              'Others kitta constant complaints pesi voice energy waste pannaadheenga.',
-            ]
-          : [
-              'Stop casual self-sabotaging phrases like “nothing ever works for me” or “I’m always unlucky.”',
-              'Avoid extreme claims that feel fake — believable, grounded statements shift action faster.',
-              'Stop venting repeatedly to people who enjoy watching you stay stuck.',
-            ],
-      waste: [
-        {
-          title: isTa ? 'மௌனமாக மட்டுமே கற்பனை செய்தல்' : 'Silent Passive Daydreaming',
-          whyItBackfires: isTa
-            ? 'வாய்விட்டுத் தெளிவு இல்லாத மௌனக் கற்பனை உங்கள் ஆற்றலை முழுமையாகத் தூண்டுவதில்லை.'
-            : 'Keeping desires completely silent lets inner hesitation loop unchecked.',
-        },
-        {
-          title: isTa ? 'அழுத்தம் தரும் நீண்ட பட்டியல் எழுதுதல்' : 'Overly Rigid Long Scripts',
-          whyItBackfires: isTa
-            ? 'நீண்ட வாக்கியங்களை மனப்பாடம் செய்ய முயலும்போது இயல்பான நம்பிக்கை குறைந்துவிடும்.'
-            : 'Memorizing long scripts turns authentic conviction into a stressful chore.',
-        },
-      ],
-    },
-    action_anchoring: {
-      title: isTa
-        ? 'செயல் வழி அடையாளம் (Identity-First Action Anchoring)'
-        : isTg
-          ? 'Identity-First Action Anchoring ("Act As If")'
-          : 'Identity-First Action Anchoring ("Act As If")',
-      why: isTa
-        ? 'உங்கள் மனம் வெறும் வார்த்தைகளாலோ கற்பனையாலோ திருப்தி அடையாது — சிறு நிஜச் செயல் நடக்கும்போதே “நான் தயாராக இருக்கிறேன்” என்று நம்பி வாய்ப்புகளைத் திறக்கும்.'
-        : isTg
-          ? 'Unga mind empty words-a nambaadhu — oru chinna real physical move nadandha udane dhaan “idhu real!” nu lock panni results fast-a open pannum.'
-          : 'Your mind rejects empty daydreaming. It only believes a wish is real the moment your daily behavior shifts through one concrete, visible micro-action.',
-      duration: isTa ? '10 நிமிடங்கள் (1 சிறு செயல்)' : '10 mins (1 micro-action)',
-      bestTime: isTa
-        ? 'காலை உங்கள் முதல் முக்கிய வேலையைத் தொடங்கும் முன்'
-        : isTg
-          ? 'Morning right before starting your workday'
-          : 'Morning right before starting your main work block',
-      doSteps: isTa
-        ? [
-            '“இதை ஏற்கனவே அடைந்த நபர் இன்று காலை முதலில் என்ன செய்வார்?” என்று உங்களையே கேளுங்கள்.',
-            'தினமும் அந்த அடையாளத்திற்குப் பொருந்தும் ஒரு சிறிய நிஜச் செயலை (தொடர்பு / சேமிப்பு / மேசை ஒழுங்கு / விண்ணப்பம்) 10 நிமிடத்தில் முடியுங்கள்.',
-            'கண்முன்னே தெரியும்படி ஒரு எளிய காட்சி நினைவூட்டலை (சிறு நோட்டு / வால்பேப்பர்) மட்டும் வைத்திருங்கள்.',
-          ]
-        : isTg
-          ? [
-              '“Indha goal already reach panna version of me innaiku enna 1 small step eduppaar?” nu kelunga.',
-              '10 mins kulla andha 1 physical micro-action finish pannunga (call, save, tidy, apply, pitch).',
-              'Simple visual cue mattum desk-la or wallpaper-la vachikonga.',
-            ]
-          : [
-              'Ask once each morning: “What is the smallest concrete move my future self would make in the next 10 minutes?”',
-              'Complete that single real-world step immediately (send the message, save the fixed sum, update the pitch, clean the workspace).',
-              'Keep one subtle visual cue on your desk or phone screen to anchor that identity all day.',
-            ],
-      stopList: isTa
-        ? [
-            '“நல்ல நேரம் வரட்டும்” என்று செயலற்ற முறையில் காத்திருப்பதை நிறுத்துங்கள்.',
-            'வெறும் ஊக்க வீடியோக்களைப் பார்த்துத் திருப்தி அடைவதை நிறுத்துங்கள்.',
-            'பல திட்டங்களைத் தொடங்கி பாதியில் விடும் பழக்கத்தைத் தடுத்து ஒன்றிலேயே நில்லுங்கள்.',
-          ]
-        : isTg
-          ? [
-              '“Perfect mood / perfect time varattum” nu wait panradha stop pannunga.',
-              'Motivation videos mattum paathittu action skip pannaadheenga.',
-              'Ore time-la 4 plans start panni half-way quit pannaadheenga.',
-            ]
-          : [
-              'Stop waiting to “feel motivated” or for perfect conditions before making the first small move.',
-              'Stop consuming endless inspiration videos instead of doing 10 minutes of real execution.',
-              'Stop abandoning active goals halfway when week-two progress looks quiet.',
-            ],
-      waste: [
-        {
-          title: isTa ? 'உழைப்பின்றி வெறும் கற்பனை மட்டும் செய்தல்' : 'Pure Visualization With Zero Action',
-          whyItBackfires: isTa
-            ? 'நிஜ நடவடிக்கை இல்லாத கற்பனை உங்களை எரிச்சலும் நம்பிக்கையின்மையுமே தரும்.'
-            : 'Sitting still imagining results actually lowers your self-respect and momentum.',
-        },
-        {
-          title: isTa ? 'கண்ணுக்குப் புலப்படாத நம்பிக்கைக்காகக் காத்திருத்தல்' : 'Waiting for Passive “Signs”',
-          whyItBackfires: isTa
-            ? 'உங்களுக்கான பாதை நகர்ந்த பின்னரே திறக்கும் — காத்திருந்தால் தாமதமாகும்.'
-            : 'Your opportunities open *after* visible effort, never while waiting passively for luck.',
-        },
-      ],
-    },
-    brahma_muhurtham_release: {
-      title: isTa
-        ? 'பிரம்ம முகூர்த்த அமைதி & விடுவித்தல் (Quiet Clarity & Release)'
-        : isTg
-          ? 'Brahma Muhurtham Quiet Clarity & Detachment Release'
-          : 'Brahma Muhurtham Quiet Clarity & Detachment Release',
-      why: isTa
-        ? 'உங்கள் மனம் மிக ஆழமாகவும் தீவிரமாகவும் சிந்திப்பதால், அதிகமாகத் துரத்துவதும் பதற்றப்படுவதுமே ஆசைகளைத் தடுக்கிறது. அதிகாலை அமைதியில் தெளிவாகக் கேட்டு விட்டுவிட்டால் வழிகள் இயல்பாகத் திறக்கும்.'
-        : isTg
-          ? 'Unga mind romba deep-a overthink panradhala desperate chasing dhaan wish-a block pannudhu. Early morning peace-la clear intention vachittu calm-a let go pannaa doors smooth-a open aagum.'
-          : 'Because your mind runs deep and tends to overthink, anxious chasing is actually what pushes your desires away. Setting one calm intention before dawn and fully releasing worry clears that inner block.',
-      duration: isTa ? '5–7 நிமிடங்கள்' : '5–7 mins',
-      bestTime: isTa
-        ? 'பிரம்ம முகூர்த்தம் (அதிகாலை 3:00 – 5:00 மணி)'
-        : isTg
-          ? 'Brahma Muhurtham (3:00 AM – 5:00 AM)'
-          : 'Brahma Muhurtham (3:00 AM – 5:00 AM)',
-      doSteps: isTa
-        ? [
-            'அதிகாலை 3:00 – 5:00 மணிக்குள்ளாக அமைதியான இடத்தில் அமர்ந்து 5 நிமிடங்கள் நிதானமாக மூச்சு விடுங்கள்.',
-            'உங்கள் மனதில் உள்ள ஒரே முக்கிய ஆசையைத் தெளிவாக, சுருக்கமாக, அமைதியான மனதுடன் சமர்ப்பியுங்கள்.',
-            '“சரியான வழியும் நேரமும் எனக்குத் திறக்கும்” என்று நம்பி, நாள் முழுவதும் கவலைப்படுவதை முழுமையாக விட்டுவிடுங்கள்.',
-          ]
-        : isTg
-          ? [
-              'Early morning 3:00 – 5:00 AM kulla quiet place-la okkaandhu 5 calm breaths edunga.',
-              'Unga top 1 wish-a clear-a, simple-a, desperation illaama manasula sollunga.',
-              '“Right timing-la sariyaana vazhi open aagum” nu full day overthinking-a release pannidunga.',
-            ]
-          : [
-              'Sit quietly during Brahma Muhurtham (3:00 AM – 5:00 AM) and take five slow, unhurried breaths.',
-              'State one crystal-clear wish sincerely without begging, rushing, or bargaining.',
-              'Fully release the timeline worry afterward — spend the rest of the day handling your practical tasks calmly.',
-            ],
-      stopList: isTa
-        ? [
-            'இரவு தாமதமாகக் கவலைப்பட்டுக் கொண்டே ஆசைப்படுவதைத் தவிர்க்கவும்.',
-            'அவசரப்பட்டு தகுதியில்லாத நபர்களிடம் அல்லது குறுக்கு வழிகளில் நம்பிக்கை வைக்க வேண்டாம்.',
-            '“இது நடக்கவில்லை என்றால் என்ன ஆவது?” என்ற பயச் சிந்தனையைத் தொடர்ந்து ஓட விடாதீர்கள்.',
-          ]
-        : isTg
-          ? [
-              'Late-night stress mode-la desperately wish panradha avoid pannunga.',
-              'Impatience naala wrong shortcuts or desperate deals edukkaadheenga.',
-              '“Nadakkala-na enna aagum?” nu fear loop run pannaadheenga.',
-            ]
-          : [
-              'Stop trying to manifest while exhausted or anxious late at night — it locks stress onto the goal.',
-              'Stop taking rushed shortcuts out of impatience when results take a few extra weeks.',
-              'Stop replaying “what if this fails?” scenarios in your head right after praying.',
-            ],
-      waste: [
-        {
-          title: isTa ? 'தினமும் 100 முறை கட்டாயமாக எழுதுவது' : 'Obsessive High-Repetition Rituals',
-          whyItBackfires: isTa
-            ? 'அதிக எண்ணிக்கையில் வற்புறுத்திச் செய்வது உங்கள் ஓவர்-திங்கிங்கை இன்னும் அதிகரித்து மன அமைதியைக் கெடுக்கும்.'
-            : 'Forcing rigid repetitive quotas feeds overthinking and signals desperation rather than trust.',
-        },
-        {
-          title: isTa ? 'ஒவ்வொரு மணிநேரமும் அறிகுறிகளைத் தேடுவது' : 'Constantly Hunting for “Signs”',
-          whyItBackfires: isTa
-            ? 'மனதை விடுவிப்பதற்குப் பதிலாகப் பதற்றத்தையே தொடர்ந்து வைத்திருக்கும்.'
-            : 'Obsessively decoding coincidences keeps you glued to anxiety instead of calm detachment.',
-        },
-      ],
-    },
-  };
-
-  const chosen = techniqueCopy[primaryId];
-
-  const phaseLabel =
-    phaseMode === 'fast_track'
-      ? isTa
-        ? 'வேகமான முன்னேற்றக் காலம் (Fast-Track Window)'
-        : isTg
-          ? 'Fast-Track Window — Quick Momentum'
-          : 'Fast-Track Window'
-      : phaseMode === 'steady'
-        ? isTa
-          ? 'சீரான படிப்படியான வளர்ச்சி (Steady Phase)'
-          : isTg
-            ? 'Steady Step-by-Step Phase'
-            : 'Steady Step-by-Step'
-        : isTa
-          ? 'அடித்தளம் அமைக்கும் காலம் (Foundation Phase)'
-          : isTg
-            ? 'Foundation Phase — Build Quietly Now'
-            : 'Foundation Phase';
-
-  const phaseSummary =
-    phaseMode === 'fast_track'
-      ? isTa
-        ? `இப்போது உங்கள் முயற்சிகளுக்கு நல்ல வேகம் கிடைக்கும் நேரம். குறிப்பாக ${goldenMonths.slice(0, 2).join(' – ')} மாதங்களில் தெளிவான முடிவுகள் தெரியும்.`
-        : isTg
-          ? `Ippo unga efforts-ku strong momentum irukku. Especially ${goldenMonths.slice(0, 2).join(' – ')} kulla visible breakthroughs start aagum.`
-          : `Momentum is currently backing focused action. Visible traction builds sharply around ${goldenMonths.slice(0, 2).join(' – ')}.`
-      : phaseMode === 'steady'
-        ? isTa
-          ? `அவசரம் வேண்டாம் — சீரான தினசரி முயற்சிக்குப் பலன் நிச்சயம் கிடைக்கும். ${goldenMonths[0]} வாக்கில் நல்ல மாற்றம் தெரியும்.`
-          : isTg
-            ? `Overnight miracle edhirpaakkaadheenga — consistent daily practice wins here. ${goldenMonths[0]} pakkam clear lift varum.`
-            : `Skip overnight shortcuts — steady daily repetition compounds strongly, opening clearer results around ${goldenMonths[0]}.`
-        : isTa
-          ? `இப்போது பொறுமையுடன் அடித்தளம் போடும் காலம். ${goldenMonths[0]} முதல் தடைகள் விலகி வேகமான பலன் தெரியும்.`
-          : isTg
-            ? `Ippo foundation strong panna vendiya phase — desperation venam. ${goldenMonths[0]} lerndhu obstacles clear aagi real results varum.`
-            : `This is a quiet foundation stretch, not a dead end. Protect consistency now — sharper breakthroughs open around ${goldenMonths[0]}.`;
-
-  const notes: string[] = [
-    `Selected #1: ${primaryId} (highest composite wiring score)`,
-    `Runner-up: ${candidates[1].id} (${Math.round(candidates[1].score)})`,
-    `Active timing: ${chart.currentDasa.maha.lord}-${chart.currentDasa.bhukti.lord}-${chart.currentDasa.antara.lord} (${favTransits} fav / ${hardTransits} hard transits)`,
-  ];
+  const favTransits = chart.gochara.filter((t) => t.status === 'Favorable').length;
+  const hardTransits = chart.gochara.filter((t) => t.status === 'Challenging').length;
 
   const profile: ManifestationProfile = {
-    primaryTechniqueId: primaryId,
-    primaryTechniqueTitle: chosen.title,
-    whyItWorksForYou: chosen.why,
-    dailyDuration: chosen.duration,
-    bestTimeOfDay: chosen.bestTime,
-    doDailySteps: chosen.doSteps,
-    stopDoingList: chosen.stopList,
-    timeWastingTechniques: chosen.waste,
+    primaryTechniqueId: top1.id,
+    primaryTechniqueTitle: isTa ? top1.tamilName : top1.name,
+    masterFormulaHeadline,
+    masterFormulaSub,
+    hiddenMainBlock,
+    whyItWorksForYou: top1.whyForYou,
+    dailyDuration: isTa ? '5–10 நிமிடங்கள்' : '5–10 mins',
+    bestTimeOfDay: top1.bestTime,
+    doDailySteps: top1.steps,
+    stopDoingList: setAagadhuAvoid.map((x) =>
+      isTa ? `${x.tamilName} (${x.score}%) — ${x.whyForYou}` : `${x.name} (${x.score}%) — ${x.whyForYou}`
+    ),
+    timeWastingTechniques: setAagadhuAvoid.slice(-2).map((x) => ({
+      title: isTa ? x.tamilName : x.name,
+      whyItBackfires: x.whyForYou,
+    })),
+    techniquesMatrix: matrix,
+    setAagumTop3,
+    supportMiddle,
+    setAagadhuAvoid,
     phaseMode,
     phaseLabel,
     phaseSummary,
@@ -623,22 +1005,29 @@ export function buildManifestationProfile(
       message: singleRemedy.message,
     },
     debugWiring: {
-      eleventhHouseScore,
-      fifthHouseScore,
-      moonAndTwelfthScore,
-      overthinkingRiskScore,
-      secondHouseSpeechScore,
-      thirdHouseMercuryScore,
-      identityActionScore,
-      currentTimingScore,
-      notes,
+      eleventhHouseScore: scores.h11,
+      fifthHouseScore: scores.h5,
+      moonAndTwelfthScore: scores.moonAndTwelfthScore,
+      overthinkingRiskScore: scores.overthinkingRisk,
+      secondHouseSpeechScore: scores.h2,
+      thirdHouseMercuryScore: scores.thirdHouseMercuryScore,
+      identityActionScore: scores.identityActionScore,
+      currentTimingScore: scores.currentTimingScore,
+      dominantElement: elements.dominant,
+      elementCounts: elements.counts,
+      notes: [
+        `Top 3 Set Aagum: ${setAagumTop3.map((t) => `${t.id}(${t.score}%)`).join(', ')}`,
+        `Bottom Set Aagadhu: ${setAagadhuAvoid.map((t) => `${t.id}(${t.score}%)`).join(', ')}`,
+        `Dominant Element: ${elements.dominant} (${JSON.stringify(elements.counts)})`,
+        `Active timing: ${chart.currentDasa.maha.lord}-${chart.currentDasa.bhukti.lord}-${chart.currentDasa.antara.lord} (${favTransits}+/${hardTransits}-)`,
+      ],
       eleventhDetail: `H11 lord ${h11.lord} in H${h11.lordHouse} (${h11.lordDignity}) · SAV ${chart.ashtakavarga.sarvaByHouse[10] ?? 28}`,
       fifthDetail: `H5 lord ${h5.lord} in H${h5.lordHouse} (${h5.lordDignity}) · SAV ${chart.ashtakavarga.sarvaByHouse[4] ?? 28}`,
-      twelfthDetail: `Moon ${moon.rasiName.split(' ')[0]} H${moon.house} (${moon.dignity}) · H12 lord ${h12.lord} in H${h12.lordHouse} (${h12.lordDignity})`,
+      twelfthDetail: `Moon ${moon.rasiName.split(' ')[0]} H${moon.house} (${moon.dignity}) · H12 lord ${h12.lord} in H${h12.lordHouse}`,
       secondDetail: `H2 lord ${h2.lord} in H${h2.lordHouse} (${h2.lordDignity}) · occ [${h2.occupants.join(',') || 'none'}]`,
-      thirdDetail: `H3 lord ${h3.lord} in H${h3.lordHouse} (${h3.lordDignity}) · Mercury H${mercury.house} (${mercury.dignity}, ${getShadbala(chart, 'Mercury')}%)`,
-      timingDetail: `${mahaP.id} MD (${mahaP.dignity}) / ${bhuktiP.id} BD (${bhuktiP.dignity}, H${bhuktiP.house}) · Gochara ${favTransits}+ / ${hardTransits}-`,
-      d9MaturityDetail: `D9 Lagna: ${d9Lagna} · H1/H9/H10 avg = ${identityActionScore}`,
+      thirdDetail: `H3 lord ${h3.lord} in H${h3.lordHouse} (${h3.lordDignity}) · Mercury H${mercury.house} (${mercury.dignity})`,
+      timingDetail: `${mahaP.id} MD / ${bhuktiP.id} BD (${bhuktiP.dignity}, H${bhuktiP.house}) · Gochara ${favTransits}+ / ${hardTransits}-`,
+      d9MaturityDetail: `D9 Lagna: ${d9Lagna} · Exec avg: ${scores.identityActionScore}`,
     },
   };
 
@@ -651,20 +1040,29 @@ export function buildManifestationProfile(
 }
 
 /**
- * Compact zero-jargon payload injected into Live Chat & Live Voice Call contexts
- * so AI answers about wishing/manifesting stay 100% consistent with Manifestation Studio.
+ * Compact zero-jargon payload injected into Live Chat, Goal Blueprint, and Live Voice Call
+ * so AI answers stay 100% consistent with the user's Top 3 Set Aagum & Bottom Set Aagadhu matrix.
  */
 export function buildCompactManifestationForAI(mp: ManifestationProfile): Record<string, unknown> {
   return {
+    masterFormula: mp.masterFormulaHeadline,
     primaryTechnique: mp.primaryTechniqueTitle,
-    whyItFits: mp.whyItWorksForYou,
     dailyDuration: mp.dailyDuration,
     bestTimeOfDay: mp.bestTimeOfDay,
+    hiddenMainBlock: mp.hiddenMainBlock,
     phaseMode: mp.phaseMode,
     phaseLabel: mp.phaseLabel,
     goldenMonths: mp.goldenMonths,
-    doDailySteps: mp.doDailySteps,
-    stopDoingList: mp.stopDoingList,
-    timeWastingTechniques: mp.timeWastingTechniques.map((w) => w.title),
+    setAagumTop3: mp.setAagumTop3.map((t) => ({
+      name: t.name,
+      score: `${t.score}%`,
+      why: t.whyForYou,
+    })),
+    setAagadhuAvoid: mp.setAagadhuAvoid.map((t) => ({
+      name: t.name,
+      score: `${t.score}%`,
+      whyItFails: t.whyForYou,
+    })),
+    fullMatrixSummary: mp.techniquesMatrix.map((t) => `${t.name}:${t.score}%(${t.tier})`).join('|'),
   };
 }
